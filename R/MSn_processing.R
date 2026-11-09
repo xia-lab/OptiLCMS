@@ -1,3 +1,67 @@
+## A target feature's precursor window: its own m/z +- ppm1. The DIA target vector is c(mz, mzmin, mzmax, rt, rtmin, rtmax, baseline); mzmin and mzmax of a
+## PEAK GROUP are not a window on one ion but the extent of every centWave peak the grouping put in it (peaks within a 0.25 Da slice and one retention-time density
+## are one group), and on the DDA and DIA examples that extent is a median of 120 to 170 ppm and goes past 2,000 ppm. Used as the window, it pooled the MS/MS of different
+## ions into one spectrum and let the library search take any entry in the span as a "mass match" (the table stated 5 ppm). Everything downstream (the precursor EIC the DIA
+## fragments are correlated with, the library window) reads the window this sets.
+.msn_target_window <- function(x, ppm1 = 5) {
+  x[2] <- x[1] * (1 - ppm1 * 1e-6)
+  x[3] <- x[1] * (1 + ppm1 * 1e-6)
+  x
+}
+
+## The feature matrix of the MS1 level: the targets whose MS/MS is processed. From an MS1 result (mSet) a target is the feature's own m/z and retention-time range;
+## targetFeatures given by the caller are used as they are.
+.msn_ms1_targets <- function(mSet, targetFeatures, acquisitionMode, ppm1 = 5) {
+  if(acquisitionMode == "DDA"){
+    if(!is.null(mSet)){
+      feature_data <- mSet@peakAnnotation[["camera_output"]];
+      # the target is the feature's m/z (the deconvolution and the library search widen it by their ppm1), not the extent of its peak group
+      mz_min <- feature_data[["mz"]]
+      mz_max <- feature_data[["mz"]]
+      rt_min <- feature_data[["rtmin"]]
+      rt_max <- feature_data[["rtmax"]]
+      peak_mtx <- cbind(mz_min, mz_max, rt_min, rt_max)
+    } else if(!is.null(targetFeatures)) {
+      peak_mtx <- targetFeatures
+    } else {
+      peak_mtx <- matrix();
+    }
+  } else {
+    if((!is.null(mSet)) && (!is.null(mSet@peakAnnotation[["groupmat"]]))){
+      peak_mtx <- dia_feature_preparation(mSet@peakAnnotation[["groupmat"]],
+                                          mSet@peakfilling[["msFeatureData"]][["chromPeaks"]],
+                                          mSet@peakfilling[["FeatureGroupTable"]]@listData[["peakidx"]])
+      peak_mtx <- lapply(peak_mtx, .msn_target_window, ppm1 = ppm1)
+    } else if((!is.null(mSet)) && (!is.null(mSet@peakAnnotation[["camera_output"]]))) {
+      targetFeatures <- mSet@peakAnnotation[["camera_output"]];
+      targetFeatures <- targetFeatures[,c("mz", "rtmin", "rtmax")]
+      peak_mtx <- lapply(1:nrow(targetFeatures), function(x){
+        mz_med <- targetFeatures[x,1];
+        rt_min <- targetFeatures[x,2];
+        rt_max <- targetFeatures[x,3];
+        rt_med <- mean(c(rt_min, rt_max));
+        baseline_val <- 0.5;
+        .msn_target_window(c(mz_med, mz_med, mz_med, rt_med, rt_min, rt_max, baseline_val), ppm1)
+      })
+    } else if(!is.null(targetFeatures)) {
+      peak_mtx <- lapply(1:nrow(targetFeatures), function(x){
+        mz_min <- targetFeatures[x,1];
+        mz_max <- targetFeatures[x,2];
+        mz_med <- mean(c(mz_min, mz_max));
+        rt_min <- targetFeatures[x,3];
+        rt_max <- targetFeatures[x,4];
+        rt_med <- mean(c(rt_min, rt_max));
+        baseline_val <- 0.5;
+        c(mz_med, mz_min, mz_max, rt_med, rt_min, rt_max, baseline_val)
+      })
+    } else {
+      peak_mtx <- NA;
+    }
+  }
+
+  peak_mtx
+}
+
 #' PerformMSnImport
 #'
 #' @param mSet mSet
@@ -5,6 +69,8 @@
 #' @param targetFeatures targetFeatures
 #' @param acquisitionMode acquisitionMode
 #' @param SWATH_file SWATH_file
+#' @param ppm1 Numeric, precursor tolerance in ppm. When the targets are taken from an MS1 result (\code{mSet}), each target's precursor window
+#'   is its own m/z +- \code{ppm1}, not the extent of the peak group (see \code{.msn_target_window}).
 #'
 #' @return mSet Object
 #' @export
@@ -12,7 +78,8 @@ PerformMSnImport <- function(mSet = NULL,
                              filesPath = NULL, 
                              targetFeatures = NULL,
                              acquisitionMode = "DDA",
-                             SWATH_file = NULL){
+                             SWATH_file = NULL,
+                             ppm1 = 5){
   require(mzR)
   
   if(is.null(mSet) & is.null(targetFeatures)){
@@ -115,53 +182,7 @@ PerformMSnImport <- function(mSet = NULL,
   }
 
   # Extract the feature matrix from MS1 level
-  if(acquisitionMode == "DDA"){
-    if(!is.null(mSet)){
-      feature_data <- mSet@peakAnnotation[["camera_output"]];
-      mz_min <- feature_data[["mzmin"]]
-      mz_max <- feature_data[["mzmax"]]
-      rt_min <- feature_data[["rtmin"]]
-      rt_max <- feature_data[["rtmax"]]
-      peak_mtx <- cbind(mz_min, mz_max, rt_min, rt_max)
-    } else if(!is.null(targetFeatures)) {
-      peak_mtx <- targetFeatures
-    } else {
-      peak_mtx <- matrix();
-    }
-  } else {
-    if((!is.null(mSet)) && (!is.null(mSet@peakAnnotation[["groupmat"]]))){
-      peak_mtx <- dia_feature_preparation(mSet@peakAnnotation[["groupmat"]],
-                                          mSet@peakfilling[["msFeatureData"]][["chromPeaks"]],
-                                          mSet@peakfilling[["FeatureGroupTable"]]@listData[["peakidx"]])
-    } else if((!is.null(mSet)) && (!is.null(mSet@peakAnnotation[["camera_output"]]))) {
-      targetFeatures <- mSet@peakAnnotation[["camera_output"]];
-      targetFeatures <- targetFeatures[,c("mzmin", "mzmax", "rtmin", "rtmax")]
-      peak_mtx <- lapply(1:nrow(targetFeatures), function(x){
-        mz_min <- targetFeatures[x,1];
-        mz_max <- targetFeatures[x,2];
-        mz_med <- mean(c(mz_min, mz_max));
-        rt_min <- targetFeatures[x,3];
-        rt_max <- targetFeatures[x,4];
-        rt_med <- mean(c(rt_min, rt_max));
-        baseline_val <- 0.5;
-        c(mz_med, mz_min, mz_max, rt_med, rt_min, rt_max, baseline_val)
-      })
-    } else if(!is.null(targetFeatures)) {
-      peak_mtx <- lapply(1:nrow(targetFeatures), function(x){
-        mz_min <- targetFeatures[x,1];
-        mz_max <- targetFeatures[x,2];
-        mz_med <- mean(c(mz_min, mz_max));
-        rt_min <- targetFeatures[x,3];
-        rt_max <- targetFeatures[x,4];
-        rt_med <- mean(c(rt_min, rt_max));
-        baseline_val <- 0.5;
-        c(mz_med, mz_min, mz_max, rt_med, rt_min, rt_max, baseline_val)
-      })
-    } else {
-      peak_mtx <- NA;
-    }
-  }
-  
+  peak_mtx <- .msn_ms1_targets(mSet, targetFeatures, acquisitionMode, ppm1)
 
   # idxVec <- seq_along(filesPath);
   # if(acquisitionMode == "DDA"){
@@ -681,8 +702,10 @@ PerformDBSearchingBatch <- function(mSet = NULL,
   # need to process/format peak_mtx here for DIA case
   if(mSet@MSnData$acquisitionMode == "DIA"){
     peak_list <- mSet@MSnData[["peak_mtx"]];
+    # the library window is the feature's m/z (x[1]) +- ppm1, which SpectraSearching adds to both ends: x[2] and x[3] are the precursor EIC window of the
+    # deconvolution (m/z +- ppm1), and taking them here would search +- 2 * ppm1
     peak_mtx_res <- vapply(peak_list, function(x){
-      c(x[2], x[3], x[5], x[6])
+      c(x[1], x[1], x[5], x[6])
     }, FUN.VALUE = vector(mode = "double", length = 4))
     peak_matrix <- t(peak_mtx_res)
   } else {

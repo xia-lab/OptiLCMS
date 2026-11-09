@@ -9,7 +9,8 @@ PerformMSnImport(
   filesPath = NULL,
   targetFeatures = NULL,
   acquisitionMode = "DDA",
-  SWATH_file = NULL
+  SWATH_file = NULL,
+  ppm1 = 5
 )
 }
 \arguments{
@@ -22,6 +23,9 @@ PerformMSnImport(
 \item{acquisitionMode}{acquisitionMode}
 
 \item{SWATH_file}{SWATH_file}
+
+\item{ppm1}{Numeric, precursor tolerance in ppm. When the targets are taken from an MS1 result (\code{mSet}), each target's precursor window
+is its own m/z +- \code{ppm1}, not the extent of the peak group (see \code{.msn_target_window}).}
 }
 \value{
 mSet Object
