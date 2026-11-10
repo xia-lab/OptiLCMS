@@ -48,8 +48,7 @@ SetPeakParam(
   adducts,
   rmConts,
   BlankSub,
-  group_ppm,
-  binSize
+  group_ppm
 )
 }
 \arguments{
@@ -147,10 +146,7 @@ need to change.}
 \item{BlankSub}{Logical, to substract blanks samples or not}
 
 \item{group_ppm}{Numeric, the m/z tolerance of the peak grouping across samples, in ppm: the peaks of one feature lie within this
-tolerance of one another. If missing, \code{options(OptiLCMS.group_ppm = )} is used when set, else the \code{ppm} of the peak picking.}
-
-\item{binSize}{Numeric, a width in Da for the m/z slices of the peak grouping. If missing (the default), the grouping uses ppm
-(\code{group_ppm}); give a width only to group by a fixed width in Da.}
+tolerance of one another. If missing, the \code{ppm} of the peak picking is used (10 for matchedFilter and Massifquant, which have none).}
 }
 \value{
 will return a peak processing parameters' set

@@ -48,9 +48,7 @@
 #' @param mz_abs_add PeakAnnotation parameters, (Only effective for website pipeline, for local package, OptiLCMS, please use SetAnnotationParam to define the annotation parameters).
 #' @param adducts PeakAnnotation parameters, (Only effective for website pipeline, for local package, OptiLCMS, please use SetAnnotationParam to define the annotation parameters).
 #' @param group_ppm Numeric, the m/z tolerance of the peak grouping across samples, in ppm: the peaks of one feature lie within this
-#' tolerance of one another. If missing, \code{options(OptiLCMS.group_ppm = )} is used when set, else the \code{ppm} of the peak picking.
-#' @param binSize Numeric, a width in Da for the m/z slices of the peak grouping. If missing (the default), the grouping uses ppm
-#' (\code{group_ppm}); give a width only to group by a fixed width in Da.
+#' tolerance of one another. If missing, the \code{ppm} of the peak picking is used (10 for matchedFilter and Massifquant, which have none).
 #' @param rmConts Logical, specify whether to exclude/remove the potential contaminations (the ones with RT range over 50% of the whole spetra).
 #' @param BlankSub Logical, to substract blanks samples or not
 #' @param criticalValue criticalValue for massifquant (supported later).
@@ -79,7 +77,7 @@ SetPeakParam <- function(platform = "general", Peak_method = "centWave", RT_meth
                          extra, span, smooth, family, fitgauss, # used for RT correction with peakgroup "loess"
                          polarity, perc_fwhm, mz_abs_iso, max_charge, max_iso, corr_eic_th, mz_abs_add, adducts, #used for annotation
                          rmConts, BlankSub, #used to control remove contamination or not
-                         group_ppm, binSize #used for the m/z tolerance of grouping, in ppm or in Da
+                         group_ppm #used for the m/z tolerance of the peak grouping, in ppm
                          ) {
   
   
@@ -2068,12 +2066,9 @@ SetPeakParam <- function(platform = "general", Peak_method = "centWave", RT_meth
     peakParams$BlankSub <- as.logical(BlankSub);
   }
 
-  # The m/z tolerance of the grouping, if the caller gave one (else it follows the ppm of the peak picking, see .group_mz_tolerance)
+  # The m/z tolerance of the peak grouping, if the caller gave one (else it follows the ppm of the peak picking, see updateRawSpectraParam)
   if(!missing(group_ppm)){
     peakParams$group_ppm <- as.numeric(group_ppm);
-  }
-  if(!missing(binSize)){
-    peakParams$binSize <- as.numeric(binSize);
   }
 
   #Output a table for display 

@@ -1157,10 +1157,13 @@ PerformPeakGrouping<-function(mSet){
   rtRange <- range(peaks[, "rt"])
   
   ## 3. Define the mass slices and the index in the peaks matrix with an mz-------
-  ## A slice is as wide as the m/z tolerance, in ppm (a Da width only when the caller asked for one): the peaks of one group are
-  ## within that tolerance of one another.
-  tol <- .group_mz_tolerance(param)
-  slices <- .group_mz_slices(peaks[, "mz"], tol)
+  ## A slice is as wide as the m/z tolerance, in ppm: the peaks of one group are within that tolerance of one another (a fixed width in Da
+  ## is 2000 ppm at m/z 125 and 125 ppm at m/z 2000).
+  ppm <- param$groupPPM
+  if (length(ppm) != 1L || !is.finite(ppm) || ppm <= 0)
+    stop("The m/z tolerance of the peak grouping must be a positive number of ppm (group_ppm of SetPeakParam), not '",
+         paste(ppm, collapse = ","), "'.")
+  slices <- .group_mz_slices(peaks[, "mz"], ppm)
 
   densFrom <- rtRange[1] - 3 * param$bw
   densTo <- rtRange[2] + 3 * param$bw
@@ -1170,15 +1173,8 @@ PerformPeakGrouping<-function(mSet){
   endIdx <- 0
   
   if (!.optimize_switch){
-    print_mes <- paste0("Total of ", length(slices$first), " slices (m/z tolerance ",
-                        if (is.na(tol$ppm)) paste(tol$da, "Da") else paste(tol$ppm, "ppm"),
-                        ") detected for processing... ");
+    print_mes <- paste0("Total of ", length(slices$first), " slices (m/z tolerance ", ppm, " ppm) detected for processing... ");
   }
-
-  ## A slice with fewer peaks than the smallest number of samples a group needs cannot hold a feature.
-  minNeeded <- suppressWarnings(min(pmax(param$minSamples,
-                                         ceiling(param$minFraction * as.numeric(sampleGroupTable) - 1e-9))))
-  if (!is.finite(minNeeded)) minNeeded <- 1
 
   resL <- vector("list", length(slices$first))
 
@@ -1186,8 +1182,6 @@ PerformPeakGrouping<-function(mSet){
     ## That's identifying overlapping mz slices.
     startIdx <- slices$first[i]
     endIdx <- slices$last[i]
-    if (endIdx - startIdx + 1 < minNeeded)
-      next
     resL[[i]] <- Densitygrouping_slave(peaks[startIdx:endIdx, , drop = FALSE],
                                        bw = param$bw, densFrom = densFrom,
                                        densTo = densTo, densN = densN,
@@ -1230,55 +1224,22 @@ PerformPeakGrouping<-function(mSet){
   return(mSet)
 }
 
-#' @title The m/z tolerance of the peak grouping
-#' @description The peaks of one feature, across samples, lie within the m/z tolerance of one another. It is in ppm: a fixed
-#' width in Da is 125 ppm at m/z 2000 and 2000 ppm at m/z 125, so a feature of one ion was lumped with its neighbours at low m/z
-#' (on a DDA example 59\% of the groups held ions more than 10 ppm apart). The tolerance is, first match wins: a width in Da the
-#' caller asked for (\code{binSize} of \code{SetPeakParam}, the only way to Da slices); \code{group_ppm} of
-#' \code{SetPeakParam}; \code{options(OptiLCMS.group_ppm = )}, which a pipeline sets once for the run; the ppm of the peak picking
-#' in the parameters; 10 ppm.
-#' @param param the parameters of the run (\code{mSet@params}).
-#' @return list(ppm, da): one of the two is NA.
-#' @noRd
-.group_mz_tolerance <- function(param) {
-
-  num <- function(x) suppressWarnings(as.numeric(x)[1])
-  da <- num(param$binSize)
-  if (is.finite(da) && da > 0) {
-    return(list(ppm = NA_real_, da = da))
-  }
-  for (ppm in c(num(param$groupPPM), num(getOption("OptiLCMS.group_ppm")), num(param$ppm))) {
-    if (is.finite(ppm) && ppm > 0) {
-      return(list(ppm = ppm, da = NA_real_))
-    }
-  }
-  list(ppm = 10, da = NA_real_)
-}
-
 #' @title The overlapping m/z slices of the peak grouping
-#' @description Slices of two neighbouring half-width bins, as the density grouping of xcms (Smith et al. 2006) cuts them, so a
-#' feature whose peaks fit in one bin is whole in at least one slice. The bins of a ppm tolerance grow with m/z (geometric
-#' bins); the bins of a Da tolerance are of one width.
+#' @description Slices of two neighbouring half-tolerance bins, as the density grouping of xcms (Smith et al. 2006) cuts them, so a
+#' feature whose peaks fit in one bin is whole in at least one slice. The bins are geometric: as wide as half the tolerance at
+#' every m/z.
 #' @param mz the m/z of the peaks, ascending.
-#' @param tol the tolerance, from \code{.group_mz_tolerance}.
+#' @param ppm the m/z tolerance of the grouping, in ppm.
 #' @return list(first, last): the first and the last row of the peaks of every slice that has any.
 #' @noRd
-.group_mz_slices <- function(mz, tol) {
+.group_mz_slices <- function(mz, ppm) {
 
-  if (!is.na(tol$ppm)) {
-    bin <- floor(log(mz / mz[1]) / log1p(tol$ppm / 2e6))
-    s <- sort(unique(c(bin - 1, bin)))
-    s <- s[s >= 0]
-    first <- findInterval(s - 1, bin) + 1L
-    last <- findInterval(s + 1, bin)
-  } else {
-    mass <- seq(mz[1], mz[length(mz)] + tol$da, by = tol$da / 2)
-    masspos <- findEqualGreaterMR(mz, mass)
-    i <- seq_len(length(mass) - 2L)
-    first <- masspos[i]
-    last <- masspos[i + 2L] - 1L
-  }
-  keep <- last - first >= 0 & !duplicated(cbind(first, last))
+  bin <- floor(log(mz / mz[1]) / log1p(ppm / 2e6))
+  s <- sort(unique(c(bin - 1, bin)))
+  s <- s[s >= 0]
+  first <- findInterval(s - 1, bin) + 1L
+  last <- findInterval(s + 1, bin)
+  keep <- !duplicated(cbind(first, last))
   list(first = first[keep], last = last[keep])
 }
 
@@ -3106,9 +3067,8 @@ updateRawSpectraParam <- function (Params){
   # 2.1 update grouping params - density
 
   param$bw<-as.numeric(Params[["bw"]]);
-  # the m/z tolerance of the grouping: in ppm (see .group_mz_tolerance); a width in Da only when the caller gave one
-  if (!is.null(Params[["group_ppm"]])) param$groupPPM <- as.numeric(Params[["group_ppm"]]);
-  if (!is.null(Params[["binSize"]])) param$binSize <- as.numeric(Params[["binSize"]]);
+  # the m/z tolerance of the grouping, in ppm: the one given (group_ppm of SetPeakParam), else the ppm of the peak picking, else 10 (matchedFilter and Massifquant have no ppm)
+  param$groupPPM <- as.numeric(c(Params[["group_ppm"]], Params[["ppm"]], 10)[1]);
   param$minFraction <- as.numeric(Params[["minFraction"]]);
   param$minSamples <- as.numeric(Params[["minSamples"]]);
   param$maxFeatures <- as.numeric(Params[["maxFeatures"]]);
