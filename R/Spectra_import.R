@@ -347,9 +347,18 @@ ImportRawMSData <-
         }
         
         MessageOutput("Plotting BPIS and TICS.")
-        # Plotting functions to see entire chromatogram
-        bpis <- chromatogram(raw_data_filt, aggregationFun = "max", BPPARAM = MulticoreParam(4))
-        tics <- chromatogram(raw_data_filt, aggregationFun = "sum", BPPARAM = MulticoreParam(4))
+        # Plotting functions to see entire chromatogram. A spectrum the reader cannot decode here (seen on Waters MS1 exports:
+        # "dims [product 85138] do not match the length of object [42569]" from the peaks backend) costs the two overview plots,
+        # said in R's words, never the import: stopping here left the object without its samples and every later step failed.
+        plots_ok <- tryCatch({
+          bpis <- chromatogram(raw_data_filt, aggregationFun = "max", BPPARAM = MulticoreParam(4))
+          tics <- chromatogram(raw_data_filt, aggregationFun = "sum", BPPARAM = MulticoreParam(4))
+          TRUE
+        }, error = function(e) {
+          MessageOutput(paste0("The BPI and TIC overview plots could not be drawn (the import goes on without them): ", conditionMessage(e)))
+          FALSE
+        })
+        if (plots_ok) {
         groupInfo <-as.factor(pd$sample_group);
         groupNum <- nlevels(groupInfo)
         
@@ -430,6 +439,7 @@ ImportRawMSData <-
         if (.on.public.web()) {
           dev.off()
         }
+        }   # plots_ok
         
       }
       if (plan_switch) {
@@ -532,6 +542,81 @@ read.MSdata <- function(files,
   fn <- unique(sub("^function=([0-9]+).*$", "\\1", as.character(hd$spectrumId[lock])))
   MessageOutput(paste0("Waters lock-mass scans (function ", paste(fn, collapse = ", "), ", ", length(lock),
                        " scans) are left out of ", basename(f), "."))
+}
+
+#' Waters lock-mass scans of an mzML file
+#'
+#' A Waters file (nativeID "function=N process=P scan=S") with a second MS1 function holding under a quarter of the
+#' main MS1 function's scans carries the LockSpray reference channel: the calibrant, not the sample. This is the rule
+#' the MS1 import applies; here it is given for one file, as the spectrum ids of those scans.
+#'
+#' @param file path of an mzML file
+#' @return the spectrum ids (nativeID) of the lock-mass scans, \code{character(0)} when the file has none or cannot be read
+#' @export
+#' @examples
+#' \dontrun{
+#' WatersLockMassScanIds("sample.mzML")
+#' }
+WatersLockMassScanIds <- function(file) {
+  if (!grepl("\\.mzml$", file, ignore.case = TRUE)) return(character(0))
+  hd <- tryCatch({ h <- mzR::openMSfile(file); on.exit(try(mzR::close(h), silent = TRUE)); mzR::header(h) }, error = function(e) NULL)
+  if (is.null(hd) || !"spectrumId" %in% names(hd)) return(character(0))
+  as.character(hd$spectrumId)[.lockMassScans(hd)]
+}
+
+#' Write an mzML file without its Waters lock-mass scans
+#'
+#' A program that reads every MS1 scan of an mzML file and has no way to leave some out (asari, for one) takes the
+#' LockSpray reference scans of a Waters file for sample scans: on one serum sample 36 lock-mass scans cost 426 of
+#' 11,246 features and moved the intensity of a fifth of the rest. This writes a copy without those scans: the
+#' spectra are numbered again from 0, the spectrum count is corrected, and the index is left out (the copy is an
+#' unindexed mzML, which readers accept). The file is streamed, so its size does not matter.
+#'
+#' @param file path of an mzML file
+#' @param dest path of the copy to write
+#' @param ids the spectrum ids to leave out; by default the file's lock-mass scans (\code{\link{WatersLockMassScanIds}})
+#' @return invisibly, the number of spectra left out; 0 when there are none, and then nothing is written
+#' @export
+#' @examples
+#' \dontrun{
+#' WriteMzMLWithoutLockMass("sample.mzML", "sample_nolock.mzML")
+#' }
+WriteMzMLWithoutLockMass <- function(file, dest, ids = WatersLockMassScanIds(file)) {
+  if (length(ids) == 0) return(invisible(0L))
+  inp <- base::file(file, "r"); on.exit(close(inp))
+  out <- base::file(dest, "w"); on.exit(close(out), add = TRUE)
+  # fixed-string flags per chunk (a spectrum's binary line is ~300 KB: no regex runs on it), then a walk over the flagged lines only
+  skip <- FALSE; seen <- 0L
+  repeat {
+    lines <- readLines(inp, n = 2000L, warn = FALSE)
+    n <- length(lines)
+    if (n == 0) break
+    keep <- rep(TRUE, n)
+    st <- grepl("<spectrum ", lines, fixed = TRUE)
+    en <- grepl("</spectrum>", lines, fixed = TRUE)
+    il <- grepl("<indexList", lines, fixed = TRUE) | grepl("</indexList>", lines, fixed = TRUE) | grepl("<offset ", lines, fixed = TRUE) |
+          grepl("<index ", lines, fixed = TRUE) | grepl("</index>", lines, fixed = TRUE) | grepl("<indexedmzML", lines, fixed = TRUE) |
+          grepl("</indexedmzML>", lines, fixed = TRUE) | grepl("<indexListOffset>", lines, fixed = TRUE) | grepl("<fileChecksum>", lines, fixed = TRUE)
+    keep[il] <- FALSE
+    from <- if (skip) 1L else NA_integer_
+    for (i in which(st | en)) {
+      if (skip) { if (en[i]) { keep[from:i] <- FALSE; skip <- FALSE }; next }
+      if (st[i] && sub('^.*\\bid="([^"]*)".*$', "\\1", lines[i]) %in% ids) {
+        from <- i; skip <- TRUE
+        if (en[i]) { keep[i] <- FALSE; skip <- FALSE }
+      }
+    }
+    if (skip) keep[from:n] <- FALSE
+    # the kept spectra are numbered again from 0, as an mzML reader expects (index="0", "1", ... in order)
+    for (i in which(st & keep)) { lines[i] <- sub(' index="[0-9]+"', paste0(' index="', seen, '"'), lines[i]); seen <- seen + 1L }
+    for (i in which(grepl("<spectrumList count=", lines, fixed = TRUE))) {
+      k <- as.integer(sub('^.*<spectrumList count="([0-9]+)".*$', "\\1", lines[i]))
+      lines[i] <- sub('<spectrumList count="[0-9]+"', paste0('<spectrumList count="', k - length(ids), '"'), lines[i])
+    }
+    writeLines(lines[keep], out)
+  }
+  MessageOutput(paste0("Waters lock-mass scans (", length(ids), ") are left out of the copy of ", basename(file), "."))
+  invisible(length(ids))
 }
 
 read.InMemMSd.data <- function(files, 
