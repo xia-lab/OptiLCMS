@@ -13,13 +13,15 @@ CentroidCheck(filename)
 will output a logical value to indicate centroid (TRUE) or not (FALSE)
 }
 \description{
-Verify the data is centroid or not. Only the MS1 spectra are judged, and up to 50 of
-them spread over the run are judged by peak shape: in profile data the apex of an
-intense peak has an adjacent point, on a regular sampling grid and within 0.1 Da or
-100 ppm, holding a large share of its intensity; in centroid data each peak is one
-point and its neighbours are small, however dense the noise centroids are. The shape
-decides; the file's own label (MS:1000127 / MS:1000128, centroided="1|0") is used
-only when the shape cannot be read.
+Verify the data is centroid or not. Only the MS1 spectra are judged:
+they are what peak picking reads, and the MS2 scans of a DDA/DIA file must not decide
+it. Up to 50 MS1 spectra spread over the run are judged by PEAK SHAPE: in profile data
+the apex of an intense peak has an adjacent point (within 0.1 Da or 100 ppm, the
+peak's own sampling) holding a large share of its intensity; in centroid data each
+peak is one point and its neighbours are tiny, however dense the noise centroids are.
+The shape decides, because a file's own label (mzML MS:1000127 centroid / MS:1000128
+profile, mzXML centroided="1|0") can be wrong - a ~1 GB file labelled centroid is
+usually profile. The label is used only when the shape cannot be read (too few peaks).
 }
 \examples{
 DataFiles <- dir(system.file("mzData", package = "mtbls2"), full.names = TRUE,

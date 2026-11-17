@@ -51,6 +51,10 @@ Updated \code{mSet} object with:
 \itemize{
 \item \code{mSet@MSnResults$LipidMatchRes}: per-feature ranked scoring results.
 \item \code{mSet@MSnResults$LipidTopHits}: summary table of the top-\code{top_n} hits per feature.
+Its \code{ReferenceDoubleBondAnnotation} column contains the reference
+candidate's lipid name when it explicitly specifies double-bond positions
+for EID or OAD; otherwise it is \code{NA}. These are reference annotations,
+not positions independently localized or confirmed by the scoring workflow.
 }
 }
 \description{

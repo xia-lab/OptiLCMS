@@ -67,6 +67,10 @@ PerformLipidIDMapping <- function(
 #' \itemize{
 #'   \item \code{mSet@MSnResults$LipidMatchRes}: per-feature ranked scoring results.
 #'   \item \code{mSet@MSnResults$LipidTopHits}: summary table of the top-\code{top_n} hits per feature.
+#'   Its \code{ReferenceDoubleBondAnnotation} column contains the reference
+#'   candidate's lipid name when it explicitly specifies double-bond positions
+#'   for EID or OAD; otherwise it is \code{NA}. These are reference annotations,
+#'   not positions independently localized or confirmed by the scoring workflow.
 #' }
 #' @details
 #' To use OAD-generated references:
@@ -125,6 +129,15 @@ PerformLipidsAnalysis <- function(
 
   if (is.null(parameter)) {
     parameter <- new_ms_ref_search_parameter()
+  }
+
+  .reference_double_bond_annotation <- function(names) {
+    names <- as.character(names)
+    has_positions <- !is.na(names) & grepl(
+      "[0-9]+:[1-9][0-9]*\\([[:space:]]*[0-9]+[ZEze]?(?:[[:space:]]*,[[:space:]]*[0-9]+[ZEze]?)*[[:space:]]*\\)",
+      names, perl = TRUE
+    )
+    if (any(has_positions)) names[which(has_positions)[1L]] else NA_character_
   }
 
   .assemble_candidates_from_list <- function(candidates_list) {
@@ -486,6 +499,7 @@ PerformLipidsAnalysis <- function(
     }
 
     scored <- vector("list", nrow(candidates))
+    reference_annotations <- rep(NA_character_, nrow(candidates))
     for (j in seq_len(nrow(candidates))) {
       ms2p_obj <- candidates$MS2Peaks[[j]]
       if (is.matrix(ms2p_obj)) {
@@ -516,6 +530,13 @@ PerformLipidsAnalysis <- function(
         next
       }
 
+      if (!is.null(parameter$CollisionType) &&
+          parameter$CollisionType %in% c("EID", "OAD")) {
+        reference_annotations[j] <- .reference_double_bond_annotation(c(
+          reference$Name, candidates$AbbreName[[j]], candidates$Name[[j]]
+        ))
+      }
+
       if (use_isotopes) {
         ref_iso_pre <- NULL
         if (exists("lipidomics_get_isotope_pattern_cpp", mode = "function", inherits = TRUE)) {
@@ -542,12 +563,14 @@ PerformLipidsAnalysis <- function(
 
     keep <- !vapply(scored, is.null, logical(1L))
     scored <- scored[keep]
+    reference_annotations <- reference_annotations[keep]
     cand_kept <- candidates[keep, , drop = FALSE]
 
     if (length(scored) > 0) {
       ord <- order(vapply(scored, function(x) x$TotalScore, numeric(1L)), decreasing = TRUE)
       ord <- ord[seq_len(min(length(ord), top_n))]
       scored <- scored[ord]
+      reference_annotations <- reference_annotations[ord]
       cand_kept <- cand_kept[ord, , drop = FALSE]
 
       # keep up to top_n rows for this feature (one per retained scored candidate)
@@ -562,6 +585,7 @@ PerformLipidsAnalysis <- function(
           LibraryID = s$LibraryID,
           Name = s$Name,
           AbbreName = if ("AbbreName" %in% names(cand_kept)) as.character(cand_kept$AbbreName[k]) else "",
+          ReferenceDoubleBondAnnotation = reference_annotations[k],
           InChIKey = s$InChIKey,
           TotalScore = s$TotalScore,
           WeightedDotProduct = s$WeightedDotProduct,
@@ -587,6 +611,9 @@ PerformLipidsAnalysis <- function(
 
   top_hit_rows <- top_hit_rows[!vapply(top_hit_rows, is.null, logical(1L))]
   lipid_top_hits <- if (length(top_hit_rows) > 0) do.call(rbind, top_hit_rows) else data.frame()
+  if (!"ReferenceDoubleBondAnnotation" %in% names(lipid_top_hits)) {
+    lipid_top_hits$ReferenceDoubleBondAnnotation <- character()
+  }
 
   mSet@MSnResults[["LipidMatchRes"]] <- lipid_match_res
   mSet@MSnResults[["LipidTopHits"]] <- lipid_top_hits

@@ -4,11 +4,7 @@
 \alias{PerformLipidIDMapping}
 \title{Map lipid identifiers to pathway inputs}
 \usage{
-PerformLipidIDMapping(
-  input_id,
-  database_path = "",
-  id_type = "InChIKey"
-)
+PerformLipidIDMapping(input_id, database_path = "", id_type = "InChIKey")
 }
 \arguments{
 \item{input_id}{Character vector of identifiers to match exactly. Supply
