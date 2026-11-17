@@ -214,6 +214,101 @@ get_lipid_rules <- function() {
 }
 
 # ==============================================================================
+# MODULE 1b: Headgroup m/z Dictionary (exact lipid class -> diagnostic headgroup ion)
+# ==============================================================================
+#' Dictionary of class-specific headgroup diagnostic ions
+#'
+#' type = "fragment": the headgroup ion is observed at m/z = val.
+#' type = "nl": the headgroup is lost as a neutral, so the ion is at precursor m/z - val.
+#' Class names follow the abbreviations used in the lipid annotation (e.g. "PC", "EtherPE", "LPC").
+get_headgroup_dictionary <- function() {
+  hg <- function(cls, mode, type, val) data.table(class = cls, mode = mode, type = type, val = val)
+  dict <- rbindlist(list(
+    # Choline-containing
+    hg(c("PC", "LPC", "EtherPC", "EtherLPC", "SM", "bmPC", "ASM", "OxPC"), "POS", "fragment", 184.0739),
+    # Ethanolamine-containing
+    hg(c("PE", "LPE", "EtherPE", "EtherLPE", "LNAPE", "PE-Cer", "OxPE"), "POS", "nl", 141.0191),
+    hg(c("PE", "LPE", "EtherPE", "EtherLPE", "LNAPE", "PE-Cer", "OxPE"), "NEG", "fragment", 140.0110),
+    hg("MMPE", "POS", "nl", 155.0347),
+    hg("DMPE", "POS", "nl", 169.0504),
+    # Serine-containing
+    hg(c("PS", "LPS", "LNAPS", "OxPS"), "POS", "nl", 185.0089),
+    hg(c("PS", "LPS", "LNAPS", "OxPS"), "NEG", "nl", 87.0320),
+    # Inositol-containing
+    hg(c("PI", "LPI", "PIM", "PI-Cer", "MIPC", "OxPI"), "NEG", "fragment", 241.0115),
+    hg("PT", "POS", "nl", 199.0240),
+    # Glycerophosphate backbone
+    hg(c("PG", "LPG", "PA", "LPA", "CL", "DLCL", "MLCL", "BMP", "HBMP", "PMeOH", "PEtOH", "PBtOH", "OxPG"),
+       "NEG", "fragment", 152.9953),
+    hg(c("PG", "LPG", "OxPG"), "POS", "nl", 189.0402),
+    hg("PMeOH", "POS", "nl", 112.9998),
+    hg("PEtOH", "POS", "nl", 127.0155),
+    hg("PBtOH", "POS", "nl", 155.0468),
+    hg("CerP", "NEG", "fragment", 96.9698),
+    # Glycosphingolipids
+    hg(c("HexCer", "AHexCer", "ASHexCer"), "POS", "nl", 162.0528),
+    hg("Hex2Cer", "POS", "nl", 324.1056),
+    hg("Hex3Cer", "POS", "nl", 486.1584),
+    hg(c("GM1", "GM3", "GD1", "GD2", "GD3", "GT1", "GQ1"), "NEG", "fragment", 290.0878),
+    hg("NGcGM3", "NEG", "fragment", 306.0827),
+    # Glycerolipids
+    hg(c("MGDG", "EtherMGDG", "MGMG"), "POS", "nl", 179.0555),
+    hg(c("DGDG", "EtherDGDG", "DGMG"), "POS", "nl", 341.1084),
+    hg(c("DGTS", "DGTA", "LDGTS", "LDGTA"), "POS", "fragment", 236.1498),
+    hg(c("DGCC", "LDGCC"), "POS", "fragment", 104.1075),
+    hg(c("DGGA", "ADGGA"), "NEG", "nl", 176.0321),
+    # Sulfated lipids
+    hg(c("SQDG", "SMGDG", "SHex", "Sulfate", "EtherSDGDG", "EtherSMGDG"), "NEG", "fragment", 96.9596),
+    hg("SHexCer", "NEG", "fragment", 241.0018),
+    # Carnitines and N-acyl amino acids / amides
+    hg("CAR", "POS", "fragment", 85.0289),
+    hg("NAGABA", "POS", "fragment", 104.0706),
+    hg("NAGlySer", "POS", "fragment", 163.0713),
+    hg("NAGly", "POS", "fragment", 76.0393),
+    hg("NATau", "NEG", "fragment", 124.0074),
+    hg("NASer", "POS", "fragment", 106.0499),
+    hg("NAAla", "POS", "fragment", 90.0550),
+    hg("NALeu", "POS", "fragment", 132.1019),
+    hg("NAVal", "POS", "fragment", 118.0863),
+    hg("NAPhe", "POS", "fragment", 166.0863),
+    hg("NAOrn", "POS", "fragment", 133.0972),
+    hg("NA5HT", "POS", "fragment", 177.0917),
+    hg("NATryA", "POS", "fragment", 161.0968),
+    hg("NAGln", "POS", "fragment", 147.0764),
+    hg("NAAnt", "POS", "fragment", 138.0550),
+    hg(c("NAE", "GPNAE"), "POS", "fragment", 62.0600),
+    # Sterol esters
+    hg("CE", "POS", "fragment", 369.3516),
+    hg("BRSE", "POS", "fragment", 381.3521),
+    hg("CASE", "POS", "fragment", 383.3678),
+    hg("SISE", "POS", "fragment", 397.3834),
+    hg("STSE", "POS", "fragment", 395.3678),
+    hg("EGSE", "POS", "fragment", 379.3365),
+    hg("DEGSE", "POS", "fragment", 377.3208),
+    hg("DSMSE", "POS", "fragment", 367.3365)
+  ))
+  dict[, key := paste(toupper(class), mode, sep = "|")]
+  dict
+}
+
+#' Look up the headgroup diagnostic m/z for a lipid class
+#'
+#' @param lipid_class Exact class abbreviation, or a full annotation (e.g. "PC 34:1"; the first token is used)
+#' @param ion_mode "POS" or "NEG"
+#' @param precursor_mz Precursor m/z used to convert neutral-loss entries (the precursor of the spectrum being scored)
+#' @return Numeric headgroup m/z, or NA_real_ if the class is not in the dictionary
+get_headgroup_mz <- function(lipid_class, ion_mode = "POS", precursor_mz = NA_real_) {
+  if (length(lipid_class) != 1 || is.na(lipid_class) || trimws(lipid_class) == "") return(NA_real_)
+  cls <- strsplit(trimws(lipid_class), "[ (]")[[1]][1]
+  dict <- get_headgroup_dictionary()
+  hit <- dict[key == paste(toupper(cls), toupper(ion_mode), sep = "|")]
+  if (nrow(hit) == 0) return(NA_real_)
+  if (hit$type[1] == "fragment") return(hit$val[1])
+  if (is.na(precursor_mz)) return(NA_real_)
+  precursor_mz - hit$val[1]
+}
+
+# ==============================================================================
 # MODULE 2: Universal Class-Specific Backbone Generator (For In-Silico Matching)
 # ==============================================================================
 #' Generate lipid class-specific backbone fragments dynamically using Regex
@@ -348,7 +443,8 @@ check_headgroup_presence <- function(lipid_annotation, ms2_spec, precursor_mz,
   if (is.null(ms2_spec) || nrow(ms2_spec) == 0 || is.na(lipid_annotation) || lipid_annotation == "") {
     return(FALSE)
   }
-  #save(lipid_annotation, ms2_spec, precursor_mz, ion_mode, mz_tol, file = "debugging.rda")
+  # Works for matrices (m/z in column 1) as well as data.frames/data.tables
+  ms2_mz <- if (is.data.frame(ms2_spec)) ms2_spec[[1]] else ms2_spec[, 1]
   # Extract the main lipid class (everything before the first space or underscore if formatted differently)
   # e.g., "EtherPE 36:2" -> "EtherPE"
   main_class <- strsplit(trimws(lipid_annotation), " ")[[1]][1]
@@ -364,10 +460,10 @@ check_headgroup_presence <- function(lipid_annotation, ms2_spec, precursor_mz,
       
       if (rule$type == "fragment") {
         # Check for direct characteristic fragment
-        match_found <- any(abs(ms2_spec[[1]] - rule$val) <= mz_tol)
+        match_found <- any(abs(ms2_mz - rule$val) <= mz_tol)
       } else if (rule$type == "nl") {
         # Check for characteristic neutral loss
-        match_found <- any(abs(ms2_spec[[1]] - (precursor_mz - rule$val)) <= mz_tol)
+        match_found <- any(abs(ms2_mz - (precursor_mz - rule$val)) <= mz_tol)
       }
       
       if(is.na(match_found)){match_found <- FALSE}
@@ -639,6 +735,418 @@ find_derivatization_pairs_hybrid_ms2 <- function(input_data,
   )]
   
   return(pairs[total_score > 40][order(-total_score)])
+}
+
+#' Extract the lipid headgroup/class from an annotation, ignoring chain composition
+#' e.g. "FA 32:2" -> "FA", "PC(34:1)" -> "PC", "EtherPE O-36:2" -> "EtherPE"
+#' @noRd
+.lipid_headgroup <- function(x) {
+  x <- trimws(as.character(x))
+  toupper(sub("[ (_/].*$", "", x))
+}
+
+#' Format ms2_list (as used by find_derivatization_pairs_hybrid_ms2) to one spectrum per feature row
+#' @noRd
+.format_feature_ms2_list <- function(ms2_list, n, label) {
+  if (is.null(ms2_list)) stop("ms2_list_", label, " is required for the following analysis!")
+  lapply(0:(n - 1), function(x) {
+    idx <- which(x == ms2_list[[1]])
+    if (length(idx) == 0) matrix(NA, nrow = 1, ncol = 2) else ms2_list[[2]][[idx[1]]][[1]]
+  })
+}
+
+#' Format db_hits to a per-feature lipid annotation (first hit per FeatureIndex, 0-based)
+#' @noRd
+.format_feature_annotation <- function(db_hits, n, label) {
+  if (is.null(db_hits)) stop("db_hits_", label, " is required for the following analysis!")
+  vapply(0:(n - 1), function(x) {
+    idx <- which(x == db_hits$FeatureIndex)
+    if (length(idx) == 0) "" else as.character(db_hits$AbbreName[idx][1])
+  }, FUN.VALUE = character(1L), USE.NAMES = FALSE)
+}
+
+#' MS1 Pairing & Hybrid MS2 Scoring for separately acquired native and derivatized samples
+#'
+#' Same scoring as \code{find_derivatization_pairs_hybrid_ms2} (m/z accuracy, RT shift,
+#' cohort correlation / co-detection, adduct, headgroup + modified cosine), but native and
+#' derivatized features come from two separate feature tables and MS2 lists.
+#'
+#' @param input_data_native Native-sample feature table (columns mz, rt; optional adduct, feature_id, intensity columns)
+#' @param input_data_derivatized Derivatized-sample feature table (same layout)
+#' @param ms2_list_native,ms2_list_derivatized MS2 lists in the format used by
+#'   \code{find_derivatization_pairs_hybrid_ms2}: list(feature indices (0-based), list of spectra)
+#' @param db_hits_native Lipid annotation hits of the native sample (columns FeatureIndex, AbbreName); used for the headgroup check
+#' @param db_hits_derivatized Lipid annotation hits of the derivatized sample (same layout). Its class is used for the
+#'   headgroup check when the native feature has no annotation. No pairs are dropped on class:
+#'   \code{class_agree} is TRUE when both are annotated with the same headgroup (chain composition is
+#'   ignored, so FA 16:2 matches FA 32:2), FALSE when the headgroups differ, and NA when either is unannotated.
+#' @param ion_mode "POS" or "NEG"
+#' @param method One of "PB", "mCPBA", "DMDS"
+#' @param intensity_cols Optional sample columns present in BOTH tables with matching sample order
+#'   (e.g. replicates/pooled samples), used for the correlation or co-detection score
+#' @param mz_tol_ppm Precursor m/z tolerance in ppm
+#' @return data.table with the same columns as \code{find_derivatization_pairs_hybrid_ms2}
+find_derivatization_pairs_hybrid_ms2_split <- function(input_data_native,
+                                                       input_data_derivatized,
+                                                       ms2_list_native = NULL,
+                                                       ms2_list_derivatized = NULL,
+                                                       db_hits_native = NULL,
+                                                       db_hits_derivatized = NULL,
+                                                       ion_mode = "POS",
+                                                       method = c("PB", "mCPBA", "DMDS"),
+                                                       intensity_cols = NULL,
+                                                       mz_tol_ppm = 10) {
+  method <- match.arg(method)
+  native_dt <- as.data.table(copy(input_data_native))
+  deriv_dt <- as.data.table(copy(input_data_derivatized))
+  for (nm in c("mz", "rt")) {
+    if (!nm %in% names(native_dt) || !nm %in% names(deriv_dt)) stop("Both feature tables need the column '", nm, "'!")
+  }
+  
+  ms2_native <- .format_feature_ms2_list(ms2_list_native, nrow(native_dt), "native")
+  ms2_deriv <- .format_feature_ms2_list(ms2_list_derivatized, nrow(deriv_dt), "derivatized")
+  native_dt[, lipid_annotation := .format_feature_annotation(db_hits_native, nrow(native_dt), "native")]
+  deriv_dt[, lipid_annotation := .format_feature_annotation(db_hits_derivatized, nrow(deriv_dt), "derivatized")]
+  
+  if (!"adduct" %in% names(native_dt)) native_dt[, adduct := ""]
+  if (!"adduct" %in% names(deriv_dt)) deriv_dt[, adduct := ""]
+  native_dt[, row_idx := .I]
+  deriv_dt[, row_idx := .I]
+  if (!"feature_id" %in% names(native_dt)) native_dt[, feature_id := as.character(row_idx)]
+  if (!"feature_id" %in% names(deriv_dt)) deriv_dt[, feature_id := as.character(row_idx)]
+  
+  use_int <- !is.null(intensity_cols)
+  if (use_int) {
+    miss <- setdiff(intensity_cols, intersect(names(native_dt), names(deriv_dt)))
+    if (length(miss) > 0) stop("intensity_cols not found in both tables: ", paste(miss, collapse = ", "))
+    for (dt in list(native_dt, deriv_dt)) {
+      for (col in intensity_cols) set(dt, which(is.na(dt[[col]])), col, 0)
+    }
+    int_nat <- as.matrix(native_dt[, ..intensity_cols])
+    int_der <- as.matrix(deriv_dt[, ..intensity_cols])
+  }
+  
+  params <- switch(method,
+                   "PB" = list(target_dmz = 58.04186, rt_shift_min = -20, rt_shift_max = 20),
+                   "mCPBA" = list(target_dmz = 15.9949, rt_shift_min = -120, rt_shift_max = -10),
+                   "DMDS" = list(target_dmz = 93.9884, rt_shift_min = 30, rt_shift_max = 180)
+  )
+  
+  native_dt[, mz_target := mz + params$target_dmz]
+  native_dt[, mz_lower := mz_target - (mz_target * mz_tol_ppm / 1e6)]
+  native_dt[, mz_upper := mz_target + (mz_target * mz_tol_ppm / 1e6)]
+  native_dt[, rt_lower := rt + params$rt_shift_min]
+  native_dt[, rt_upper := rt + params$rt_shift_max]
+  
+  native_search <- native_dt[, .(native_row = row_idx, native_id = feature_id, mz_lower, mz_upper, rt_lower, rt_upper,
+                                 native_mz = mz, native_rt = rt, native_adduct = adduct, native_class = lipid_annotation)]
+  deriv_target <- deriv_dt[, .(deriv_row = row_idx, deriv_id = feature_id, mz, rt, deriv_adduct = adduct,
+                               deriv_class = lipid_annotation)]
+  
+  pairs <- deriv_target[native_search,
+                        .(native_row = i.native_row, deriv_row = x.deriv_row, deriv_class = x.deriv_class,
+                          native_id = i.native_id, deriv_id = x.deriv_id,
+                          native_mz = i.native_mz, deriv_mz = x.mz,
+                          native_rt = i.native_rt, deriv_rt = x.rt,
+                          native_adduct = i.native_adduct, deriv_adduct = x.deriv_adduct,
+                          native_class = i.native_class),
+                        on = .(mz >= mz_lower, mz <= mz_upper,
+                               rt >= rt_lower, rt <= rt_upper),
+                        nomatch = NULL]
+  
+  if (nrow(pairs) == 0) return(data.table())
+  
+  pairs[, mz_error_ppm := abs(deriv_mz - (native_mz + params$target_dmz)) / (native_mz + params$target_dmz) * 1e6]
+  pairs[, score_mz := 30 * pmax(0, 1 - (mz_error_ppm / mz_tol_ppm))]
+  pairs[, score_rt := calculate_dynamic_rt_score(native_mz, native_rt, deriv_mz, deriv_rt, method) / 2]
+  
+  if (use_int && length(intensity_cols) > 5) {
+    pairs[, correlation := vapply(seq_len(.N), function(k) {
+      v1 <- int_nat[native_row[k], ]; v2 <- int_der[deriv_row[k], ]
+      if (sd(v1) == 0 || sd(v2) == 0) return(0)
+      cor(v1, v2)
+    }, numeric(1))]
+    pairs[, score_cor := fcase(correlation >= 0.8, 15, correlation >= 0.5, 5,
+                               correlation < 0, -15, default = 0)]
+  } else if (use_int) {
+    pairs[, score_cor := vapply(seq_len(.N), function(k) {
+      v1 <- int_nat[native_row[k], ]; v2 <- int_der[deriv_row[k], ]
+      native_detected <- sum(v1 > 0)
+      if (native_detected == 0) return(0)
+      r <- sum(v1 > 0 & v2 > 0) / native_detected
+      if (r >= 0.75) 10 else if (r >= 0.66) 7 else if (r >= 0.5) 5 else if (r >= 0.33) 3 else 0
+    }, numeric(1))]
+  } else {
+    pairs[, score_cor := 0]
+  }
+  
+  pairs[, score_adduct := ifelse(!is.na(native_adduct) & native_adduct != "" &
+                                   native_adduct == deriv_adduct, 10, 0)]
+  
+  # Flag (but do not drop) headgroup agreement, e.g. "FA 16:2" ~ "FA 32:2" is TRUE, "FA" ~ "PC" is FALSE
+  pairs[, class_agree := ifelse(native_class != "" & deriv_class != "",
+                                .lipid_headgroup(native_class) == .lipid_headgroup(deriv_class), NA)]
+  pairs[, score_headgroup := vapply(seq_len(.N), function(k) {
+    cls <- if (!is.na(native_class[k]) && native_class[k] != "") native_class[k] else deriv_class[k]
+    if (is.na(cls) || cls == "") return(0)
+    s2 <- ms2_deriv[[deriv_row[k]]]
+    if (is.null(s2) || anyNA(s2)) return(0)
+    found <- check_headgroup_presence(cls, s2, deriv_mz[k], ion_mode = ion_mode, mz_tol = 0.02)
+    ifelse(isTRUE(found), 10, 0)
+  }, numeric(1))]
+  
+  pairs[, score_cosine := vapply(seq_len(.N), function(k) {
+    s1 <- ms2_native[[native_row[k]]]
+    s2 <- ms2_deriv[[deriv_row[k]]]
+    if (is.null(s1) || is.null(s2) || anyNA(s1) || anyNA(s2)) return(0)
+    20 * calculate_modified_cosine(s1, s2, params$target_dmz, mz_tol = 0.02)
+  }, numeric(1))]
+  
+  pairs[, score_ms2 := score_headgroup + score_cosine]
+  pairs[, total_score := pmax(0, pmin(100, score_mz + score_rt + score_cor + score_adduct + score_ms2))]
+  pairs[, confidence_tier := fcase(
+    total_score > 85, "Tier 1 (High Confidence)",
+    total_score > 60, "Tier 2 (Moderate Confidence)",
+    total_score > 40, "Tier 3 (Warning: Edge Case)",
+    default = "Tier 4 (Discarded)"
+  )]
+  pairs[, c("native_row", "deriv_row") := NULL]
+  
+  return(pairs[total_score > 40][order(-total_score)])
+}
+
+#' Normalize a list of MS2 spectra entries into a data.table plus spectra list
+#' Each entry is a list with precursor m/z (mz / precursor_mz / precursorMZ),
+#' retention time (rt / retention_time / RT) and spectrum (ms2 / spectrum / spec,
+#' a 2-column matrix of mz and intensity). Optional: adduct, lipid_annotation, id.
+#' @noRd
+.normalize_ms2_entries <- function(x, prefix) {
+  pick <- function(e, keys, default = NA) {
+    k <- keys[keys %in% names(e)]
+    if (length(k) == 0) return(default)
+    e[[k[1]]]
+  }
+  n <- length(x)
+  if (n == 0) stop("The ", prefix, " MS2 list is empty!")
+  meta <- data.table(
+    idx = seq_len(n),
+    id = vapply(seq_len(n), function(i) as.character(pick(x[[i]], c("id", "feature_id"), paste0(prefix, i))), character(1)),
+    mz = vapply(seq_len(n), function(i) as.numeric(pick(x[[i]], c("mz", "precursor_mz", "precursorMZ", "precursor"))), numeric(1)),
+    rt = vapply(seq_len(n), function(i) as.numeric(pick(x[[i]], c("rt", "retention_time", "RT", "rtmed"))), numeric(1)),
+    adduct = vapply(seq_len(n), function(i) as.character(pick(x[[i]], c("adduct"), "")), character(1)),
+    lipid_annotation = vapply(seq_len(n), function(i) as.character(pick(x[[i]], c("lipid_annotation", "annotation"), "")), character(1))
+  )
+  spectra <- lapply(seq_len(n), function(i) {
+    s <- pick(x[[i]], c("ms2", "spectrum", "spec", "spectra"), NULL)
+    if (is.null(s) || length(s) == 0) return(matrix(NA_real_, nrow = 1, ncol = 2))
+    s <- as.matrix(s)
+    if (ncol(s) < 2) return(matrix(NA_real_, nrow = 1, ncol = 2))
+    s[, 1:2, drop = FALSE]
+  })
+  if (anyNA(meta$mz) || anyNA(meta$rt)) stop("Every ", prefix, " entry needs numeric precursor m/z and retention time!")
+  list(meta = meta, spectra = spectra)
+}
+
+#' Direct MS2-list Pairing & Scoring (Native vs Derivatized sample)
+#'
+#' Pairs precursors from a non-derivatized sample with those from a chemically
+#' derivatized sample using precursor m/z shift, RT shift, adduct agreement and
+#' MS2 similarity (headgroup + modified cosine). Output mirrors
+#' \code{find_derivatization_pairs_hybrid_ms2}; no cohort correlation is available
+#' so \code{score_cor} is 0.
+#'
+#' @param native_ms2_list List of entries (mz, rt, ms2 matrix; optional adduct, lipid_annotation, id) from the native sample
+#' @param deriv_ms2_list Same structure for the derivatized sample
+#' @param ion_mode "POS" or "NEG"
+#' @param method One of "PB", "mCPBA", "DMDS"
+#' @param mz_tol_ppm Precursor m/z tolerance in ppm
+#' @param ms2_mz_tol Fragment m/z tolerance (Da)
+find_derivatization_pairs_direct_ms2 <- function(native_ms2_list,
+                                                 deriv_ms2_list,
+                                                 ion_mode = "POS",
+                                                 method = c("PB", "mCPBA", "DMDS"),
+                                                 mz_tol_ppm = 10,
+                                                 ms2_mz_tol = 0.02) {
+  method <- match.arg(method)
+  nat <- .normalize_ms2_entries(native_ms2_list, "native_")
+  der <- .normalize_ms2_entries(deriv_ms2_list, "deriv_")
+  
+  params <- switch(method,
+                   "PB" = list(target_dmz = 58.04186, rt_shift_min = -20, rt_shift_max = 20),
+                   "mCPBA" = list(target_dmz = 15.9949, rt_shift_min = -120, rt_shift_max = -10),
+                   "DMDS" = list(target_dmz = 93.9884, rt_shift_min = 30, rt_shift_max = 180)
+  )
+  
+  native_search <- nat$meta[, .(native_idx = idx, native_id = id, native_mz = mz, native_rt = rt,
+                                native_adduct = adduct, native_class = lipid_annotation)]
+  native_search[, `:=`(mz_target = native_mz + params$target_dmz)]
+  native_search[, `:=`(mz_lower = mz_target - mz_target * mz_tol_ppm / 1e6,
+                       mz_upper = mz_target + mz_target * mz_tol_ppm / 1e6,
+                       rt_lower = native_rt + params$rt_shift_min,
+                       rt_upper = native_rt + params$rt_shift_max)]
+  deriv_target <- der$meta[, .(deriv_idx = idx, deriv_id = id, mz, rt, deriv_adduct = adduct)]
+  
+  pairs <- deriv_target[native_search,
+                        .(native_idx = i.native_idx, deriv_idx = x.deriv_idx,
+                          native_id = i.native_id, deriv_id = x.deriv_id,
+                          native_mz = i.native_mz, deriv_mz = x.mz,
+                          native_rt = i.native_rt, deriv_rt = x.rt,
+                          native_adduct = i.native_adduct, deriv_adduct = x.deriv_adduct,
+                          native_class = i.native_class),
+                        on = .(mz >= mz_lower, mz <= mz_upper,
+                               rt >= rt_lower, rt <= rt_upper),
+                        nomatch = NULL]
+  
+  if (nrow(pairs) == 0) return(data.table())
+  
+  pairs[, mz_error_ppm := abs(deriv_mz - (native_mz + params$target_dmz)) / (native_mz + params$target_dmz) * 1e6]
+  pairs[, score_mz := 30 * pmax(0, 1 - (mz_error_ppm / mz_tol_ppm))]
+  pairs[, score_rt := calculate_dynamic_rt_score(native_mz, native_rt, deriv_mz, deriv_rt, method) / 2]
+  pairs[, score_cor := 0]
+  # Adduct is skipped when missing on either side (score_adduct = NA, total rescaled)
+  adduct_known <- !is.na(pairs$native_adduct) & pairs$native_adduct != "" &
+    !is.na(pairs$deriv_adduct) & pairs$deriv_adduct != ""
+  pairs[, score_adduct := NA_real_]
+  pairs[adduct_known, score_adduct := ifelse(native_adduct == deriv_adduct, 10, 0)]
+  
+  pairs[, score_headgroup := vapply(seq_len(.N), function(k) {
+    if (is.na(native_class[k]) || native_class[k] == "") return(0)
+    found <- check_headgroup_presence(native_class[k], der$spectra[[deriv_idx[k]]], deriv_mz[k],
+                                      ion_mode = ion_mode, mz_tol = ms2_mz_tol)
+    ifelse(isTRUE(found), 10, 0)
+  }, numeric(1))]
+  
+  pairs[, score_cosine := vapply(seq_len(.N), function(k) {
+    s1 <- nat$spectra[[native_idx[k]]]
+    s2 <- der$spectra[[deriv_idx[k]]]
+    if (anyNA(s1) || anyNA(s2)) return(0)
+    20 * calculate_modified_cosine(s1, s2, params$target_dmz, mz_tol = ms2_mz_tol)
+  }, numeric(1))]
+  
+  pairs[, score_ms2 := score_headgroup + score_cosine]
+  raw_score <- pairs$score_mz + pairs$score_rt + pairs$score_cor + pairs$score_ms2 +
+    ifelse(adduct_known, pairs$score_adduct, 0)
+  max_score <- ifelse(adduct_known, 90, 80)
+  pairs[, total_score := pmax(0, pmin(100, raw_score * 90 / max_score))]
+  pairs[, confidence_tier := fcase(
+    total_score > 85, "Tier 1 (High Confidence)",
+    total_score > 60, "Tier 2 (Moderate Confidence)",
+    total_score > 40, "Tier 3 (Warning: Edge Case)",
+    default = "Tier 4 (Discarded)"
+  )]
+  pairs[, c("native_idx", "deriv_idx") := NULL]
+  
+  return(pairs[total_score > 40][order(-total_score)])
+}
+
+#' Mixed MS2-list Pairing & Scoring (native and derivatized precursors in one list)
+#'
+#' Takes a single MS2 list containing both native and derivatized precursors
+#' (same entry format as \code{find_derivatization_pairs_direct_ms2}), pairs
+#' precursors whose m/z and RT differences match the derivatization method, and
+#' scores each pair. Every entry is tried as a native candidate and as a
+#' derivatized candidate; the direction is fixed by the method's mass shift
+#' (derivatized m/z = native m/z + shift), so no entry is paired with itself.
+#'
+#' @param ms2_list Single list of MS2 entries (mz, rt, ms2; optional id, adduct, lipid_annotation)
+#' @inheritParams find_derivatization_pairs_direct_ms2
+#' @return Same data.table as \code{find_derivatization_pairs_direct_ms2}
+find_derivatization_pairs_mixed_ms2 <- function(ms2_list,
+                                                ion_mode = "POS",
+                                                method = c("PB", "mCPBA", "DMDS"),
+                                                mz_tol_ppm = 10,
+                                                ms2_mz_tol = 0.02) {
+  method <- match.arg(method)
+  if (is.null(ms2_list) || length(ms2_list) == 0) stop("ms2_list is required for the following analysis!")
+  
+  # Assign one shared, unique id per entry so both roles refer to the same feature
+  ids <- vapply(seq_along(ms2_list), function(i) {
+    e <- ms2_list[[i]]
+    k <- intersect(c("id", "feature_id"), names(e))
+    if (length(k) == 0 || is.na(e[[k[1]]])) paste0("feature_", i) else as.character(e[[k[1]]])
+  }, character(1))
+  if (anyDuplicated(ids)) stop("Entry ids in ms2_list must be unique!")
+  ms2_list <- Map(function(e, id) { e$id <- id; e }, ms2_list, ids)
+  
+  find_derivatization_pairs_direct_ms2(native_ms2_list = ms2_list,
+                                       deriv_ms2_list = ms2_list,
+                                       ion_mode = ion_mode,
+                                       method = method,
+                                       mz_tol_ppm = mz_tol_ppm,
+                                       ms2_mz_tol = ms2_mz_tol)
+}
+
+#' Read one or more mzML files into an ms2_list for the derivatization pairing functions
+#'
+#' @param file Character vector of paths to mzML files containing MS2 scans
+#' @param min_peaks Minimum number of fragment peaks to keep a spectrum
+#' @param rel_int_cutoff Remove fragments below this fraction (0-1) of the base peak
+#' @param rt_unit "sec" (as stored in mzML) or "min" for the returned rt
+#' @return List of entries (id, mz, rt, ms2, source_file) usable by
+#'   \code{find_derivatization_pairs_mixed_ms2} or
+#'   \code{find_derivatization_pairs_direct_ms2}. With several files the entries
+#'   are concatenated and ids are prefixed by the file name to stay unique.
+read_mzml_ms2_list <- function(file, min_peaks = 1, rel_int_cutoff = 0, rt_unit = c("sec", "min")) {
+  rt_unit <- match.arg(rt_unit)
+  if (!requireNamespace("MSnbase", quietly = TRUE)) stop("Package 'MSnbase' is required!")
+  file <- unique(as.character(file))
+  missing_f <- file[!file.exists(file)]
+  if (length(missing_f) > 0) stop("File(s) not found: ", paste(missing_f, collapse = ", "))
+  multi <- length(file) > 1
+  
+  read_one <- function(f) {
+    raw <- MSnbase::readMSData(f, mode = "onDisk", msLevel. = 2)
+    raw <- raw[MSnbase::msLevel(raw) == 2L]
+    if (length(raw) == 0) {
+      warning("No MS2 spectra found in ", f)
+      return(list())
+    }
+    pmz <- MSnbase::precursorMz(raw)
+    rts <- MSnbase::rtime(raw)
+    if (rt_unit == "min") rts <- rts / 60
+    scan_ids <- MSnbase::featureNames(raw)
+    if (multi) scan_ids <- paste0(tools::file_path_sans_ext(basename(f)), "|", scan_ids)
+    sps <- MSnbase::spectra(raw)
+    
+    res <- vector("list", length(sps))
+    keep <- logical(length(sps))
+    for (i in seq_along(sps)) {
+      m <- cbind(mz = MSnbase::mz(sps[[i]]), int = MSnbase::intensity(sps[[i]]))
+      m <- m[!is.na(m[, 2]) & m[, 2] > 0, , drop = FALSE]
+      if (nrow(m) > 0 && rel_int_cutoff > 0) {
+        m <- m[m[, 2] >= rel_int_cutoff * max(m[, 2]), , drop = FALSE]
+      }
+      if (nrow(m) < min_peaks || is.na(pmz[i])) next
+      keep[i] <- TRUE
+      res[[i]] <- list(id = scan_ids[i], mz = unname(pmz[i]), rt = unname(rts[i]),
+                       ms2 = m, source_file = basename(f))
+    }
+    res[keep]
+  }
+  
+  out <- do.call(c, lapply(file, read_one))
+  if (length(out) == 0) stop("No MS2 spectra passed the filters!")
+  out
+}
+
+#' Convert an ms2_list (e.g. from read_mzml_ms2_list) into run_cc_direct_annotation_batch inputs
+#'
+#' @param ms2_list List of entries with mz and ms2 (and optionally lipid_annotation)
+#' @param lipid_name Character vector, one name per entry. If NULL, each entry's
+#'   lipid_annotation is used.
+#' @return list(lipid_name, ms2_deriv, precursor_mz), usable via
+#'   \code{do.call(run_cc_direct_annotation_batch, c(inputs, list(ion_mode = "POS", method = "PB")))}
+ms2_list_to_batch_input <- function(ms2_list, lipid_name = NULL) {
+  if (is.null(lipid_name)) {
+    lipid_name <- vapply(ms2_list, function(e) as.character(if (is.null(e$lipid_annotation)) NA else e$lipid_annotation)[1], character(1))
+  }
+  if (length(lipid_name) != length(ms2_list)) stop("lipid_name must have the same length as ms2_list!")
+  keep <- !is.na(lipid_name) & lipid_name != ""
+  if (!any(keep)) stop("No lipid names available; supply lipid_name or set lipid_annotation in ms2_list entries!")
+  ms2_list <- ms2_list[keep]
+  list(lipid_name = unname(lipid_name[keep]),
+       ms2_deriv = lapply(ms2_list, `[[`, "ms2"),
+       precursor_mz = vapply(ms2_list, function(e) as.numeric(e$mz), numeric(1), USE.NAMES = FALSE))
 }
 
 #' Predict Equivalent Carbon Number (ECN) based on basic RT vs MZ linear approximation
@@ -1264,8 +1772,8 @@ find_derivatization_pairs_ms1_only <- function(input_data,
     total_db <- extract_db_count(ms1_pair$native_class)
     
     # Pre-fetch theoretical headgroup m/z for prediction module (if class known)
-    # For simplicity, assumed NA here, but can be linked to exact rules
-    headgroup_mz_val <- NA_real_ 
+    # Looked up from the headgroup dictionary (NA if the class is not covered)
+    headgroup_mz_val <- get_headgroup_mz(lipid_class, ion_mode, ms1_pair$deriv_mz)
     
     # ROUTE A: Differential Subtraction (Both MS2 present)
     if (has_native && has_deriv) {
@@ -1342,6 +1850,228 @@ find_derivatization_pairs_ms1_only <- function(input_data,
     }
     
     return(results_dt[order(cc_confidence)])
+  }
+  
+  #' Master Pipeline Entry Function for separately acquired native and derivatized samples
+  #'
+  #' Same as \code{run_cc_annotation_pipeline}, but the native and derivatized spectra
+  #' are looked up in two separate MS2 lists.
+  #' @param matched_pairs data.table from \code{find_derivatization_pairs_hybrid_ms2_split}
+  #'   (native_id / deriv_id refer to each sample's own feature table)
+  #' @param ms2_list_native,ms2_list_derivatized Either a per-feature list of spectra indexed by
+  #'   the integer feature id (1-based, as in \code{run_cc_annotation_pipeline}), or the raw
+  #'   list(0-based feature indices, list of spectra) format used by
+  #'   \code{find_derivatization_pairs_hybrid_ms2_split}
+  #' @param ion_mode Character, "POS" or "NEG"
+  #' @param method Character, "PB", "mCPBA", or "DMDS"
+  run_cc_annotation_pipeline_split <- function(matched_pairs, ms2_list_native, ms2_list_derivatized,
+                                               ion_mode = "POS", method = c("PB", "mCPBA", "DMDS")) {
+    method <- match.arg(method)
+    if (is.null(ms2_list_native) || is.null(ms2_list_derivatized)) {
+      stop("Both ms2_list_native and ms2_list_derivatized are required!")
+    }
+    results_dt <- copy(as.data.table(matched_pairs))
+    if (nrow(results_dt) == 0) return(results_dt)
+    
+    # Convert the raw (indices, spectra) format into a per-feature list (1-based position = feature id)
+    as_feature_list <- function(x) {
+      if (length(x) == 2 && is.numeric(x[[1]]) && is.list(x[[2]]) && length(x[[1]]) == length(x[[2]])) {
+        n <- max(x[[1]]) + 1
+        return(.format_feature_ms2_list(x, n, "list"))
+      }
+      x
+    }
+    ms2_native <- as_feature_list(ms2_list_native)
+    ms2_deriv <- as_feature_list(ms2_list_derivatized)
+    get_spec <- function(lst, id) {
+      idx <- suppressWarnings(as.integer(id))
+      if (is.na(idx) || idx < 1 || idx > length(lst)) return(NULL)
+      lst[[idx]]
+    }
+    
+    results_dt[, c("cc_engine", "cc_position", "cc_confidence") := .("Pending", "Pending", "Pending")]
+    
+    for (i in seq_len(nrow(results_dt))) {
+      row_data <- results_dt[i]
+      
+      s_native <- get_spec(ms2_native, row_data$native_id)
+      s_deriv <- get_spec(ms2_deriv, row_data$deriv_id)
+      lipid_class <- strsplit(row_data$native_class, " ")[[1]][1]
+      
+      loc_res <- adaptive_cc_localization(row_data, s_native, s_deriv, lipid_class, ion_mode, method)
+      
+      set(results_dt, i, "cc_engine", loc_res$engine_used)
+      set(results_dt, i, "cc_position", loc_res$cc_position)
+      set(results_dt, i, "cc_confidence", loc_res$confidence)
+    }
+    
+    return(results_dt[order(cc_confidence)])
+  }
+  
+  #' Parse a lipid name such as "PC 18:1_18:0", "PC 18:1/18:0" or "PC 36:1"
+  #' @return list(class, chains_dt or NULL for sum composition, total_c, total_db)
+  .parse_lipid_name_chains <- function(lipid_name) {
+    nm <- trimws(lipid_name)
+    lipid_class <- strsplit(nm, "[ (]")[[1]][1]
+    body <- trimws(sub("^\\S+", "", nm))
+    chain_tokens <- strsplit(body, "[_/|]")[[1]]
+    m <- regmatches(chain_tokens, regexec("([0-9]+):([0-9]+)", chain_tokens))
+    m <- m[lengths(m) == 3]
+    if (length(m) == 0) stop("Cannot parse chain information from lipid name: ", lipid_name)
+    carbons <- as.numeric(vapply(m, `[`, "", 2))
+    dbs <- as.numeric(vapply(m, `[`, "", 3))
+    explicit <- length(carbons) > 1
+    chains_dt <- NULL
+    if (explicit) {
+      ids <- sprintf("FA%d:%d", carbons, dbs)
+      dup <- duplicated(ids) | duplicated(ids, fromLast = TRUE)
+      ids[dup] <- paste0(ids[dup], "#", seq_along(ids)[dup])
+      chains_dt <- data.table(chain_id = ids, carbons = carbons, db_count = dbs)
+    }
+    list(class = lipid_class, chains_dt = chains_dt,
+         total_c = sum(carbons), total_db = sum(dbs))
+  }
+  
+  #' Direct C=C annotation for a single lipid with its derivatized MS2 spectrum
+  #'
+  #' Builds theoretical derivatized spectra for every plausible double-bond position
+  #' combination of the named lipid and scores each against the experimental spectrum.
+  #'
+  #' @param lipid_name Lipid name, e.g. "PC 18:1_18:0" (explicit chains) or "PC 36:1" (sum composition, chains are unrolled)
+  #' @param ms2_deriv Derivatized MS2 spectrum: 2-column matrix/data.frame (m/z, intensity)
+  #' @param precursor_mz Derivatized precursor m/z. If NULL, the largest fragment m/z is used (with a warning)
+  #' @param ion_mode "POS" or "NEG"
+  #' @param method "PB", "mCPBA" or "DMDS"
+  #' @param ms2_tol Fragment m/z tolerance (Da)
+  #' @param top_n Number of ranked candidates to return (NULL for all)
+  #' @return data.table in the layout of run_cc_annotation_pipeline: native_class, deriv_mz,
+  #'   cc_engine, cc_position, cc_confidence, plus cc_score and cc_rank (one row per candidate)
+  run_cc_direct_annotation_single <- function(lipid_name, ms2_deriv, precursor_mz = NULL,
+                                              ion_mode = "POS", method = c("PB", "mCPBA", "DMDS"),
+                                              ms2_tol = 0.02, top_n = 20) {
+    method <- match.arg(method)
+    ion_mode <- toupper(ion_mode)
+    
+    # Accept a whole ms2_list entry (list with $ms2, e.g. from read_mzml_ms2_list)
+    if (is.list(ms2_deriv) && !is.data.frame(ms2_deriv) && !is.null(ms2_deriv$ms2)) {
+      if (is.null(precursor_mz) && !is.null(ms2_deriv$mz)) precursor_mz <- ms2_deriv$mz
+      ms2_deriv <- ms2_deriv$ms2
+    }
+    exp_ms2 <- as.data.table(ms2_deriv)[, 1:2]
+    setnames(exp_ms2, c("mz", "intensity"))
+    exp_ms2 <- exp_ms2[!is.na(mz) & !is.na(intensity) & intensity > 0]
+    if (nrow(exp_ms2) == 0) stop("ms2_deriv contains no valid peaks!")
+    
+    if (is.null(precursor_mz)) {
+      precursor_mz <- max(exp_ms2$mz)
+      warning("precursor_mz not supplied; using the largest fragment m/z (", round(precursor_mz, 4), ")")
+    }
+    
+    parsed <- .parse_lipid_name_chains(lipid_name)
+    lipid_class <- parsed$class
+    headgroup_mz_val <- get_headgroup_mz(lipid_class, ion_mode, precursor_mz)
+    
+    chain_hypotheses <- if (!is.null(parsed$chains_dt)) {
+      list(Explicit = parsed$chains_dt)
+    } else {
+      unroll_sum_composition(parsed$total_c, parsed$total_db)
+    }
+    
+    results <- list()
+    for (combo_name in names(chain_hypotheses)) {
+      chains_dt <- chain_hypotheses[[combo_name]]
+      db_hypotheses <- list()
+      for (i in seq_len(nrow(chains_dt))) {
+        c_id <- chains_dt$chain_id[i]
+        db_hypotheses[[c_id]] <- if (chains_dt$db_count[i] > 0) {
+          generate_biological_isomers(chains_dt$carbons[i], chains_dt$db_count[i])
+        } else {
+          list("Saturated" = numeric(0))
+        }
+      }
+      if (any(lengths(db_hypotheses) == 0)) next
+      
+      isomer_grid <- expand.grid(db_hypotheses, stringsAsFactors = FALSE)
+      for (row_idx in seq_len(nrow(isomer_grid))) {
+        current_test <- as.list(isomer_grid[row_idx, , drop = FALSE])
+        names(current_test) <- names(db_hypotheses)
+        
+        theo_spec <- generate_multichain_theoretical_spectrum(precursor_mz, chains_dt, current_test,
+                                                              lipid_class, ion_mode, headgroup_mz_val, method)
+        score <- calculate_spectral_match(copy(exp_ms2), theo_spec, mz_tol = ms2_tol)
+        
+        label <- paste(vapply(names(current_test), function(x) {
+          pos <- unlist(current_test[[x]])
+          paste0(sub("#.*$", "", x), "(", if (length(pos)) paste0("Delta", paste(pos, collapse = ",")) else "Saturated", ")")
+        }, character(1)), collapse = " | ")
+        
+        results[[length(results) + 1]] <- data.table(
+          topology = if (combo_name == "Explicit") label else paste(combo_name, label, sep = " -> "),
+          cc_score = round(score * 100, 2))
+      }
+    }
+    
+    if (length(results) == 0) {
+      return(data.table(native_class = lipid_name, deriv_mz = precursor_mz,
+                        cc_engine = "Direct In-Silico Prediction",
+                        cc_position = "No valid C=C candidates generated",
+                        cc_confidence = "Tier 4 (Unresolved)", cc_score = NA_real_, cc_rank = NA_integer_))
+    }
+    
+    final <- rbindlist(results)[order(-cc_score)]
+    if (!is.null(top_n)) final <- head(final, top_n)
+    final[, cc_rank := seq_len(.N)]
+    final[, cc_confidence := fcase(
+      cc_score >= 50, "Tier 1b (Gold Prediction)",
+      cc_score >= 25, "Tier 2 (Moderate Prediction)",
+      cc_score >= 10, "Tier 3 (Low Prediction)",
+      default = "Tier 4 (Unresolved)"
+    )]
+    
+    data.table(native_class = lipid_name, deriv_mz = precursor_mz,
+               cc_engine = "Direct In-Silico Prediction",
+               cc_position = final$topology, cc_confidence = final$cc_confidence,
+               cc_score = final$cc_score, cc_rank = final$cc_rank)
+  }
+  
+  #' Batch version of run_cc_direct_annotation_single
+  #'
+  #' @param lipid_name Character vector of lipid names
+  #' @param ms2_deriv List of derivatized MS2 spectra (2-column matrices), same length as lipid_name
+  #' @param precursor_mz Numeric vector of derivatized precursor m/z, same length as lipid_name
+  #'   (NULL uses the largest fragment of each spectrum, with warnings)
+  #' @inheritParams run_cc_direct_annotation_single
+  #' @return Named list (names = lipid_name, made unique) of data.tables, one per input lipid.
+  #'   A lipid that fails returns a one-row table with the error message in cc_position.
+  run_cc_direct_annotation_batch <- function(lipid_name, ms2_deriv, precursor_mz = NULL,
+                                             ion_mode = "POS", method = c("PB", "mCPBA", "DMDS"),
+                                             ms2_tol = 0.02, top_n = 20) {
+    method <- match.arg(method)
+    n <- length(lipid_name)
+    if (n == 0) stop("lipid_name is empty!")
+    if (!is.list(ms2_deriv) || is.data.frame(ms2_deriv) || length(ms2_deriv) != n) {
+      stop("ms2_deriv must be a list with the same length as lipid_name (", n, ")!")
+    }
+    if (!is.null(precursor_mz) && length(precursor_mz) != n) {
+      stop("precursor_mz must have the same length as lipid_name (", n, ")!")
+    }
+    
+    res <- lapply(seq_len(n), function(i) {
+      tryCatch(
+        run_cc_direct_annotation_single(
+          lipid_name = lipid_name[i], ms2_deriv = ms2_deriv[[i]],
+          precursor_mz = if (is.null(precursor_mz)) NULL else precursor_mz[i],
+          ion_mode = ion_mode, method = method, ms2_tol = ms2_tol, top_n = top_n),
+        error = function(e) {
+          data.table(native_class = lipid_name[i],
+                     deriv_mz = if (is.null(precursor_mz)) NA_real_ else precursor_mz[i],
+                     cc_engine = "Direct In-Silico Prediction",
+                     cc_position = paste("Error:", conditionMessage(e)),
+                     cc_confidence = "Tier 4 (Unresolved)", cc_score = NA_real_, cc_rank = NA_integer_)
+        })
+    })
+    names(res) <- make.unique(as.character(lipid_name))
+    res
   }
   
   

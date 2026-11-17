@@ -337,6 +337,19 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// lipidomics_map_inchikeys_cpp
+DataFrame lipidomics_map_inchikeys_cpp(std::string database_path, CharacterVector inchikeys, bool use_lipid_names);
+RcppExport SEXP _OptiLCMS_lipidomics_map_inchikeys_cpp(SEXP database_pathSEXP, SEXP inchikeysSEXP, SEXP use_lipid_namesSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type database_path(database_pathSEXP);
+    Rcpp::traits::input_parameter< CharacterVector >::type inchikeys(inchikeysSEXP);
+    Rcpp::traits::input_parameter< bool >::type use_lipid_names(use_lipid_namesSEXP);
+    rcpp_result_gen = Rcpp::wrap(lipidomics_map_inchikeys_cpp(database_path, inchikeys, use_lipid_names));
+    return rcpp_result_gen;
+END_RCPP
+}
 // lipids_build_dot_buffer_cpp
 List lipids_build_dot_buffer_cpp(NumericVector mass1, NumericVector intensity1, NumericVector mass2, NumericVector intensity2, double bin, double min_mz, double max_mz, bool drive_reference);
 RcppExport SEXP _OptiLCMS_lipids_build_dot_buffer_cpp(SEXP mass1SEXP, SEXP intensity1SEXP, SEXP mass2SEXP, SEXP intensity2SEXP, SEXP binSEXP, SEXP min_mzSEXP, SEXP max_mzSEXP, SEXP drive_referenceSEXP) {
@@ -616,6 +629,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_lipidomics_get_isotope_pattern_cpp", (DL_FUNC) &_OptiLCMS_lipidomics_get_isotope_pattern_cpp, 2},
     {"_OptiLCMS_lipidomics_db_search_precursor_cpp", (DL_FUNC) &_OptiLCMS_lipidomics_db_search_precursor_cpp, 5},
     {"_OptiLCMS_lipidomics_db_search_precursors_blob_cpp", (DL_FUNC) &_OptiLCMS_lipidomics_db_search_precursors_blob_cpp, 6},
+    {"_OptiLCMS_lipidomics_map_inchikeys_cpp", (DL_FUNC) &_OptiLCMS_lipidomics_map_inchikeys_cpp, 3},
     {"_OptiLCMS_lipids_build_dot_buffer_cpp", (DL_FUNC) &_OptiLCMS_lipids_build_dot_buffer_cpp, 8},
     {"_OptiLCMS_R_mzClust_hclust_rcpp", (DL_FUNC) &_OptiLCMS_R_mzClust_hclust_rcpp, 5},
     {"_OptiLCMS_SpectraSearching", (DL_FUNC) &_OptiLCMS_SpectraSearching, 15},

@@ -1,3 +1,38 @@
+#' Map lipid identifiers to pathway inputs
+#'
+#' Matches complete InChIKeys or lipid names against the \code{lipids2class}
+#' table in a SQLite database. Repeated identifiers are queried once; all
+#' matching database rows are returned, including multiple mappings.
+#'
+#' @param input_id Character vector of identifiers to match exactly. Supply
+#'   lipid names here when \code{id_type = "Lipid Name"}.
+#' @param database_path Path to the SQLite mapping database.
+#' @param id_type Either \code{"InChIKey"} (the default) or \code{"Lipid Name"}.
+#'   Lipid names are matched against the \code{IUPACName} column.
+#' @return A data frame with columns \code{InChIKey} and \code{Pathway_Inputs}.
+#'   Missing database values are returned as \code{NA}. Unmatched identifiers
+#'   are omitted and row order is not guaranteed.
+#' @export
+PerformLipidIDMapping <- function(
+  input_id,
+  database_path = "",
+  id_type = "InChIKey") {
+  if (!is.character(input_id) || anyNA(input_id) || any(!nzchar(input_id))) {
+    stop("input_id must be a character vector of identifiers without missing or empty values.")
+  }
+  if (!is.character(database_path) || length(database_path) != 1L ||
+      is.na(database_path) || !nzchar(database_path) || !file.exists(database_path)) {
+    stop("database_path must be the path to an existing SQLite database.")
+  }
+  if (!is.character(id_type) || length(id_type) != 1L || is.na(id_type) ||
+      !id_type %in% c("InChIKey", "Lipid Name")) {
+    stop('id_type must be either "InChIKey" or "Lipid Name".')
+  }
+
+  lipidomics_map_inchikeys_cpp(database_path, unique(enc2utf8(input_id)),
+                              id_type == "Lipid Name")
+}
+
 #' PerformLipidsAnalysis
 #'
 #' Perform lipidomics database searching after MS2 consensus generation.
@@ -853,3 +888,221 @@ PerformLipidSpecDeconvolution <- function(mSet = NULL,
   mSet@MSnData[["lipidomics_database_path"]] <- database_path
   mSet
 }
+
+
+# Horizontal bar chart of the feature percentage per annotation level (base R graphics)
+.plot_annotation_levels <- function(counts, plot_file, title = "Annotation levels") {
+  lv <- names(counts)
+  draw <- function() {
+    pct <- counts / sum(counts) * 100
+    cols <- c("#2E7D32", "#66BB6A", "#FFA726", "#BDBDBD")
+    op <- graphics::par(mar = c(4.5, 6.5, 3, 2))
+    on.exit(graphics::par(op))
+    mids <- graphics::barplot(rev(pct), horiz = TRUE, names.arg = rev(lv), col = rev(cols),
+                              las = 1, xlim = c(0, max(pct) * 1.35), xlab = "Features (%)",
+                              main = sprintf("%s (n = %d features)", title, sum(counts)))
+    graphics::text(rev(pct), mids, labels = sprintf("%.1f%% (%d)", rev(pct), rev(counts)),
+                   pos = 4, cex = 0.9)
+  }
+  if (tolower(tools::file_ext(plot_file)) == "pdf") {
+    grDevices::pdf(plot_file, width = 7, height = 4)
+  } else {
+    grDevices::png(plot_file, width = 1400, height = 800, res = 200)
+  }
+  tryCatch(draw(), finally = grDevices::dev.off())
+  message("Level distribution plot saved to: ", plot_file)
+  invisible(plot_file)
+}
+
+#' Summarize lipid annotation results into confidence levels
+#'
+#' Maps MS2-based lipid annotations and LipidNetID annotations onto the complete
+#' MS1 feature table and assigns an annotation level to every feature:
+#' \itemize{
+#'   \item Level 2a/3a: annotated by MS2 spectral matching (best-scoring hit per feature)
+#'   \item Level 3b: NetID compound-level annotation (annotation starts with "MetaboLipid_")
+#'   \item Level 4: NetID formula-only annotation (annotation starts with "Peak "), or an
+#'     Unknown/empty/NA annotation whose \code{formula} column holds a formula (the formula is reported as annotation)
+#'   \item Level 5: everything else (unannotated, "Unknown", "No edge connections.", artifacts/adducts)
+#' }
+#' A feature keeps its highest-confidence level (2a/3a > 3b > 4 > 5).
+#'
+#' @param complete_feature_file Path to the complete MS1 feature csv (columns mz, mzmin, mzmax, rt, rtmin, rtmax, ...), regarded as the whole lipidome.
+#' @param ms2_annotation_file Path to the MS2-based lipid annotation csv (columns FeatureIndex, AbbreName/Name, TotalScore).
+#'   FeatureIndex is 0-based, i.e. 0 refers to the first row of the feature table.
+#' @param netid_annotation_file Path to the LipidNetID annotation csv (columns medMz, medRt in minutes, annotation).
+#' @param output_file Path of the output csv. Default writes "lipids_annotation_summary.csv" next to the feature file.
+#' @param ppm Numeric, m/z tolerance (ppm) for matching NetID peaks to features.
+#' @param rt_tol Numeric, retention time tolerance (seconds) for matching NetID peaks to features.
+#' @param plot Logical, whether to draw and save a horizontal bar chart of the feature percentage per level.
+#' @param plot_file Path of the plot image (.png or .pdf). Default is the output csv path with extension "_levels.png".
+#' @return Invisibly, the summary data.frame with columns mz, mzmin, mzmax, rt, rtmin, rtmax, annotation, level.
+#' @export
+PerformLipidsResultSummary <- function(complete_feature_file,
+                                       ms2_annotation_file,
+                                       netid_annotation_file,
+                                       output_file = file.path(dirname(complete_feature_file), "lipids_annotation_summary.csv"),
+                                       ppm = 10,
+                                       rt_tol = 15,
+                                       plot = TRUE,
+                                       plot_file = sub("\\.csv$", "_levels.png", output_file)) {
+  for (f in c(complete_feature_file, ms2_annotation_file, netid_annotation_file)) {
+    if (!file.exists(f)) stop("File not found: ", f)
+  }
+  
+  feats <- utils::read.csv(complete_feature_file, check.names = FALSE, stringsAsFactors = FALSE)
+  need <- c("mz", "mzmin", "mzmax", "rt", "rtmin", "rtmax")
+  if (!all(need %in% colnames(feats))) {
+    stop("Feature file must contain columns: ", paste(need, collapse = ", "))
+  }
+  n <- nrow(feats)
+  out <- feats[, need]
+  out$annotation <- ""
+  out$level <- "Level 5"
+  
+  # ---- Level 2a/3a: MS2-based annotation (best total score per feature) ----
+  ms2 <- utils::read.csv(ms2_annotation_file, stringsAsFactors = FALSE)
+  if (nrow(ms2) > 0) {
+    ms2 <- ms2[order(-ms2$TotalScore), , drop = FALSE]
+    ms2 <- ms2[!duplicated(ms2$FeatureIndex), , drop = FALSE]
+    rows <- ms2$FeatureIndex + 1L
+    ok <- !is.na(rows) & rows >= 1 & rows <= n
+    if (any(!ok)) warning(sum(!ok), " MS2 annotation(s) have a FeatureIndex outside the feature table and were ignored.")
+    ms2 <- ms2[ok, , drop = FALSE]
+    rows <- rows[ok]
+    nm <- ifelse(is.na(ms2$AbbreName) | ms2$AbbreName == "", ms2$Name, ms2$AbbreName)
+    out$annotation[rows] <- nm
+    out$level[rows] <- "Level 2a/3a"
+  }
+  
+  # ---- Level 3b / 4: NetID annotation matched by m/z and RT ----
+  net <- utils::read.csv(netid_annotation_file, stringsAsFactors = FALSE)
+  ann <- as.character(net$annotation)
+  ann[is.na(ann)] <- ""
+  net_level <- ifelse(grepl("^MetaboLipid_", ann), "Level 3b",
+                      ifelse(grepl("^Peak ", ann), "Level 4", NA_character_))
+  # Missing/"Unknown" annotation but a valid formula still counts as formula-level (Level 4)
+  no_ann <- ann == "" | tolower(trimws(ann)) == "unknown"
+  frm <- if ("formula" %in% colnames(net)) trimws(as.character(net$formula)) else rep("", nrow(net))
+  frm[is.na(frm)] <- ""
+  has_formula <- frm != "" & tolower(frm) != "unknown" & tolower(frm) != "na"
+  formula_only <- no_ann & has_formula
+  net_level[formula_only] <- "Level 4"
+  ann[formula_only] <- frm[formula_only]
+  keep <- which(!is.na(net_level))
+  
+  rank_of <- c("Level 2a/3a" = 1, "Level 3b" = 2, "Level 4" = 3, "Level 5" = 4)
+  best_dist <- rep(Inf, n)
+  ord <- order(feats$mz)
+  mz_sorted <- feats$mz[ord]
+  
+  for (k in keep) {
+    mz_k <- net$medMz[k]
+    rt_k <- net$medRt[k] * 60
+    tol <- mz_k * ppm / 1e6
+    lo <- findInterval(mz_k - tol, mz_sorted, left.open = TRUE) + 1
+    hi <- findInterval(mz_k + tol, mz_sorted)
+    if (lo > hi) next
+    cand <- ord[lo:hi]
+    rt_diff <- abs(feats$rt[cand] - rt_k)
+    cand <- cand[rt_diff <= rt_tol]
+    if (length(cand) == 0) next
+    rt_diff <- abs(feats$rt[cand] - rt_k)
+    j <- cand[which.min(rt_diff)]
+    if (out$level[j] == "Level 2a/3a") next
+    cur_rank <- rank_of[[out$level[j]]]
+    new_rank <- rank_of[[net_level[k]]]
+    if (new_rank < cur_rank || (new_rank == cur_rank && min(rt_diff) < best_dist[j])) {
+      out$annotation[j] <- ann[k]
+      out$level[j] <- net_level[k]
+      best_dist[j] <- min(rt_diff)
+    }
+  }
+  
+  utils::write.csv(out, output_file, row.names = FALSE)
+  message("Annotation summary saved to: ", output_file)
+  lv <- c("Level 2a/3a", "Level 3b", "Level 4", "Level 5")
+  counts <- as.integer(table(factor(out$level, levels = lv)))
+  names(counts) <- lv
+  print(counts)
+  
+  if (plot) .plot_annotation_levels(counts, plot_file)
+  invisible(out)
+}
+
+
+#' Summarize MS-DIAL lipid annotation results into confidence levels
+#'
+#' Reads an MS-DIAL alignment result export (tab-delimited "Height"/"Area" table with a
+#' few sample-information rows above the header row starting with "Alignment ID") and assigns
+#' an annotation level to every aligned feature, mirroring \code{PerformLipidsResultSummary}:
+#' \itemize{
+#'   \item Level 2a/3a: annotation supported by an MS/MS match (\code{MS/MS matched} is True)
+#'   \item Level 3b: compound-level name without MS/MS support (names prefixed "no MS2:" or "low score:")
+#'   \item Level 4: no name ("Unknown") but a formula is available
+#'   \item Level 5: everything else (Unknown, no formula)
+#' }
+#'
+#' @param msdial_file Path to the MS-DIAL alignment result txt file.
+#' @param output_file Path of the output csv. Default writes "msdial_annotation_summary.csv" next to the input.
+#' @param plot Logical, whether to draw and save the level distribution bar chart.
+#' @param plot_file Path of the plot image (.png or .pdf). Default is the output csv path with extension "_levels.png".
+#' @return Invisibly, a data.frame with columns mz, mzmin, mzmax, rt (seconds), rtmin, rtmax,
+#'   annotation, level, plus adduct, formula, ontology and alignment_id.
+#'   MS-DIAL does not report mzmin/mzmax/rtmin/rtmax, so these are NA.
+#' @export
+PerformMSDIALLidpidSummary <- function(msdial_file,
+                                       output_file = file.path(dirname(msdial_file), "msdial_annotation_summary.csv"),
+                                       plot = TRUE,
+                                       plot_file = sub("\\.csv$", "_levels.png", output_file)) {
+  if (!file.exists(msdial_file)) stop("File not found: ", msdial_file)
+  
+  head_lines <- readLines(msdial_file, n = 50, warn = FALSE)
+  hdr <- which(startsWith(head_lines, "Alignment ID"))[1]
+  if (is.na(hdr)) stop("Cannot find the MS-DIAL header row (starting with 'Alignment ID') in the first 50 lines!")
+  
+  hdr_cols <- strsplit(head_lines[hdr], "\t", fixed = TRUE)[[1]]
+  need <- c("Alignment ID", "Average Rt(min)", "Average Mz", "Metabolite name", "Adduct type",
+            "Formula", "Ontology", "MS/MS matched")
+  miss <- setdiff(need, hdr_cols)
+  if (length(miss) > 0) stop("Missing expected MS-DIAL columns: ", paste(miss, collapse = ", "))
+  
+  dat <- data.table::fread(msdial_file, skip = hdr - 1, sep = "\t", select = need,
+                           colClasses = "character", quote = "", data.table = FALSE,
+                           na.strings = NULL)
+  
+  num <- function(x) suppressWarnings(as.numeric(x))
+  nm <- trimws(dat[["Metabolite name"]])
+  nm[is.na(nm)] <- ""
+  clean_nm <- sub("^(no MS2|low score):\\s*", "", nm)
+  is_unknown <- nm == "" | tolower(nm) == "unknown" | tolower(nm) == "null"
+  msms <- tolower(trimws(dat[["MS/MS matched"]])) == "true"
+  frm <- trimws(dat[["Formula"]])
+  has_formula <- !is.na(frm) & frm != "" & tolower(frm) != "null" & tolower(frm) != "unknown"
+  
+  level <- ifelse(!is_unknown & msms, "Level 2a/3a",
+           ifelse(!is_unknown, "Level 3b",
+           ifelse(has_formula, "Level 4", "Level 5")))
+  annotation <- ifelse(!is_unknown, clean_nm, ifelse(has_formula, frm, ""))
+  
+  clean_na <- function(x) { x <- trimws(x); x[is.na(x) | tolower(x) == "null"] <- ""; x }
+  out <- data.frame(
+    mz = num(dat[["Average Mz"]]), mzmin = NA_real_, mzmax = NA_real_,
+    rt = num(dat[["Average Rt(min)"]]) * 60, rtmin = NA_real_, rtmax = NA_real_,
+    annotation = annotation, level = level,
+    adduct = clean_na(dat[["Adduct type"]]), formula = ifelse(has_formula, frm, ""),
+    ontology = clean_na(dat[["Ontology"]]), alignment_id = dat[["Alignment ID"]],
+    stringsAsFactors = FALSE)
+  
+  utils::write.csv(out, output_file, row.names = FALSE)
+  message("MS-DIAL annotation summary saved to: ", output_file)
+  lv <- c("Level 2a/3a", "Level 3b", "Level 4", "Level 5")
+  counts <- as.integer(table(factor(out$level, levels = lv)))
+  names(counts) <- lv
+  print(counts)
+  
+  if (plot) .plot_annotation_levels(counts, plot_file, title = "MS-DIAL annotation levels")
+  invisible(out)
+}
+
+

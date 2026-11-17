@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -375,4 +376,80 @@ List lipidomics_db_search_precursors_blob_cpp(
 
   sqlite3_close(db);
   return out;
+}
+
+// [[Rcpp::export]]
+DataFrame lipidomics_map_inchikeys_cpp(std::string database_path, CharacterVector inchikeys,
+                                      bool use_lipid_names) {
+  sqlite3* raw_db = nullptr;
+  const int open_status = sqlite3_open_v2(database_path.c_str(), &raw_db,
+                                          SQLITE_OPEN_READONLY, nullptr);
+  std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw_db, sqlite3_close);
+  if (open_status != SQLITE_OK) {
+    stop("Failed to open SQLite database: " +
+         std::string(db ? sqlite3_errmsg(db.get()) : "allocation failed"));
+  }
+
+  if (sqlite3_exec(db.get(),
+                   "CREATE TEMP TABLE input_inchikeys (InChIKey TEXT PRIMARY KEY)",
+                   nullptr, nullptr, nullptr) != SQLITE_OK) {
+    stop("Failed to create temporary lookup table: " + std::string(sqlite3_errmsg(db.get())));
+  }
+
+  sqlite3_stmt* raw_stmt = nullptr;
+  if (sqlite3_prepare_v2(db.get(), "INSERT INTO input_inchikeys VALUES (?1)",
+                         -1, &raw_stmt, nullptr) != SQLITE_OK) {
+    stop("Failed to prepare identifier insertion: " + std::string(sqlite3_errmsg(db.get())));
+  }
+  std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> insert(raw_stmt, sqlite3_finalize);
+  for (R_xlen_t i = 0; i < inchikeys.size(); ++i) {
+    if (i % 8192 == 0) checkUserInterrupt();
+    const std::string key = as<std::string>(inchikeys[i]);
+    if (sqlite3_bind_text(insert.get(), 1, key.c_str(), -1, SQLITE_TRANSIENT) != SQLITE_OK ||
+        sqlite3_step(insert.get()) != SQLITE_DONE ||
+        sqlite3_reset(insert.get()) != SQLITE_OK) {
+      stop("Failed to insert identifier: " + std::string(sqlite3_errmsg(db.get())));
+    }
+  }
+  insert.reset();
+
+  const std::string sql =
+    "SELECT lipids.InChIKey, lipids.Pathway_Inputs FROM lipids2class AS lipids "
+    "INNER JOIN input_inchikeys AS inputs ON lipids." +
+    std::string(use_lipid_names ? "IUPACName" : "InChIKey") + " = inputs.InChIKey";
+  raw_stmt = nullptr;
+  if (sqlite3_prepare_v2(db.get(), sql.c_str(), -1, &raw_stmt, nullptr) != SQLITE_OK) {
+    stop("Failed to prepare lipid mapping query: " + std::string(sqlite3_errmsg(db.get())));
+  }
+  std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(raw_stmt, sqlite3_finalize);
+  std::vector<std::string> keys;
+  std::vector<std::string> pathways;
+  std::vector<bool> missing_keys;
+  std::vector<bool> missing_pathways;
+  int status;
+  while ((status = sqlite3_step(query.get())) == SQLITE_ROW) {
+    if (keys.size() % 8192 == 0) checkUserInterrupt();
+    const bool missing_key = sqlite3_column_type(query.get(), 0) == SQLITE_NULL;
+    const unsigned char* key = missing_key ? nullptr : sqlite3_column_text(query.get(), 0);
+    const bool missing = sqlite3_column_type(query.get(), 1) == SQLITE_NULL;
+    const unsigned char* pathway = missing ? nullptr : sqlite3_column_text(query.get(), 1);
+    if ((!missing_key && !key) || (!missing && !pathway)) {
+      stop("Failed to read lipid mapping result: " + std::string(sqlite3_errmsg(db.get())));
+    }
+    keys.emplace_back(missing_key ? "" : reinterpret_cast<const char*>(key));
+    pathways.emplace_back(missing ? "" : reinterpret_cast<const char*>(pathway));
+    missing_keys.push_back(missing_key);
+    missing_pathways.push_back(missing);
+  }
+  if (status != SQLITE_DONE) {
+    stop("Failed to read lipid mappings: " + std::string(sqlite3_errmsg(db.get())));
+  }
+
+  CharacterVector key_result(keys.size()), pathway_result(keys.size());
+  for (std::size_t i = 0; i < keys.size(); ++i) {
+    key_result[i] = missing_keys[i] ? NA_STRING : Rf_mkCharCE(keys[i].c_str(), CE_UTF8);
+    pathway_result[i] = missing_pathways[i] ? NA_STRING : Rf_mkCharCE(pathways[i].c_str(), CE_UTF8);
+  }
+  return DataFrame::create(_["InChIKey"] = key_result,
+                           _["Pathway_Inputs"] = pathway_result);
 }

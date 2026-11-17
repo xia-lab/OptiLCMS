@@ -131,6 +131,10 @@ lipidomics_db_search_precursors_blob_cpp <- function(database_path, spectra_tabl
     .Call(`_OptiLCMS_lipidomics_db_search_precursors_blob_cpp`, database_path, spectra_table, precursor_mzs, ppm, max_candidates, max_per_table)
 }
 
+lipidomics_map_inchikeys_cpp <- function(database_path, inchikeys, use_lipid_names) {
+    .Call(`_OptiLCMS_lipidomics_map_inchikeys_cpp`, database_path, inchikeys, use_lipid_names)
+}
+
 lipids_build_dot_buffer_cpp <- function(mass1, intensity1, mass2, intensity2, bin, min_mz, max_mz, drive_reference = FALSE) {
     .Call(`_OptiLCMS_lipids_build_dot_buffer_cpp`, mass1, intensity1, mass2, intensity2, bin, min_mz, max_mz, drive_reference)
 }

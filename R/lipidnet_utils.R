@@ -42,6 +42,21 @@ PrepareNetAnalysisMSet <- function(mSet, filter_condition=NA){
 #                  50.4GB, 3276 sec - lpsymphony
 
 
+#' Run network annotation and save the optimized network
+#'
+#' The validated optimized graph is saved after path annotation. Its vertices
+#' retain the network attributes and gain a `path` attribute containing the
+#' final annotation. It excludes unknown and isolated features and invalid
+#' subnetworks, as determined by `valid_network()`.
+#'
+#' @param network_file Path for the qs2 graph file. Defaults to
+#'   `NetID_network.qs2` in the working directory; use `NULL` to disable export.
+#' @return The existing analysis output and CSV files are unchanged.
+#' @examples
+#' \dontrun{
+#' network <- qs2::qs_read("NetID_network.qs2")
+#' plot(network)
+#' }
 PerformExpNetAnalysis <- function(mSet,
                                   mode = 1, # ion mode
                                   useMS2 = TRUE,
@@ -57,7 +72,8 @@ PerformExpNetAnalysis <- function(mSet,
                                   MS_type = 'QTOF',
                                   isLipidomics = TRUE,
                                   instrument_parameter_type = "Default",
-                                  instrument_parameter_custom = NULL) {
+                                  instrument_parameter_custom = NULL,
+                                  network_file = "NetID_network.qs2") {
   
   # Prepare things 
   #####
@@ -319,7 +335,7 @@ PerformExpNetAnalysis <- function(mSet,
   
   LPSet <- path_annotation(LPSet, NetworkSet, solution = "ilp_solution")
   
-  save(Related_files, dataset, NodeSet, EdgeSet_all, LibrarySet, StructureSet_df, LPSet, NetworkSet, file = "./NetID_output.RData")
+  #save(Related_files, dataset, NodeSet, EdgeSet_all, LibrarySet, StructureSet_df, LPSet, NetworkSet, file = "./NetID_output.RData")
   print(Sys.time()-time5)
   #####
   
@@ -327,6 +343,7 @@ PerformExpNetAnalysis <- function(mSet,
   NetID_output <- get_NetID_output(LPSet, NodeSet, 
                                    Related_files$global_parameter$mode, 
                                    simplified = TRUE)
+  .save_netid_network(NetworkSet, LPSet, network_file)
   
   #####
   # Output ####
@@ -346,6 +363,368 @@ PerformExpNetAnalysis <- function(mSet,
   #####
 }
 
+.save_netid_network <- function(network_set, lp_set, file) {
+  if (is.null(file)) return(invisible(NULL))
+  if (!is.character(file) || length(file) != 1L || is.na(file) || !nzchar(file)) {
+    stop("network_file must be a non-empty path or NULL")
+  }
+  graph <- network_set$g_all_valid
+  if (is.null(graph)) {
+    warning("The validated NetID network is unavailable; no network file was saved.")
+    return(invisible(NULL))
+  }
+  if (!igraph::is_igraph(graph)) stop("The validated NetID network is not an igraph object.")
+
+  nodes <- lp_set$ilp_nodes
+  if (!all(c("ilp_node_id", "path") %in% names(nodes))) {
+    stop("NetID nodes must contain ilp_node_id and the final path annotation.")
+  }
+  ids <- as.character(nodes$ilp_node_id)
+  vertices <- igraph::vertex_attr(graph, "name")
+  if (igraph::vcount(graph) > 0L &&
+      (is.null(vertices) || anyNA(vertices) || anyDuplicated(vertices) ||
+       anyNA(ids) || anyDuplicated(ids) || anyNA(match(vertices, ids)))) {
+    stop("Cannot map validated network vertices to unique NetID node IDs.")
+  }
+  graph <- igraph::set_vertex_attr(graph, "path", value = nodes$path[match(vertices, ids)])
+  ov_qs_save(graph, file)
+  message("Optimized NetID network saved to: ", file)
+  invisible(file)
+}
+
+.netid_similarity_edges <- function(similarity, neighbors) {
+  n <- nrow(similarity)
+  selected <- lapply(seq_len(n), function(i) {
+    scores <- similarity[i, ]
+    scores[i] <- 0
+    candidates <- which(scores > 0)
+    if (!length(candidates)) return(NULL)
+    candidates <- candidates[order(scores[candidates], decreasing = TRUE)]
+    candidates <- head(candidates, neighbors)
+    data.frame(from = pmin(i, candidates), to = pmax(i, candidates),
+               weight = scores[candidates])
+  })
+  edges <- do.call(rbind, selected)
+  if (is.null(edges)) return(data.frame(from = integer(), to = integer(), weight = numeric()))
+  edges[!duplicated(edges[c("from", "to")]), , drop = FALSE]
+}
+
+.netid_derived_network <- function(graph, method, measurements, similarities,
+                                   neighbors, wgcna_power, snf_neighbors) {
+  n <- igraph::vcount(graph)
+  ids <- igraph::vertex_attr(graph, "name")
+  if (is.null(ids) || anyNA(ids) || any(!nzchar(ids)) || anyDuplicated(ids)) {
+    stop("Derived networks require unique, non-empty graph vertex names for feature matching.")
+  }
+  if (n < 2L) stop("Derived networks require at least two graph vertices.")
+  if (n > 2000L) {
+    warning("Derived network computation uses dense feature-by-feature matrices; ",
+            n, " features may require several GB of memory.")
+  }
+  if (method == "WGCNA") {
+    if (!requireNamespace("WGCNA", quietly = TRUE)) {
+      stop("Package 'WGCNA' is required for WGCNA network construction.")
+    }
+    if (!is.matrix(measurements) || !is.numeric(measurements) ||
+        nrow(measurements) < 3L || any(!is.finite(measurements))) {
+      stop("measurements must be a finite numeric sample-by-feature matrix with at least three samples.")
+    }
+    cn <- colnames(measurements)
+    if (is.null(cn) || anyNA(cn) || anyDuplicated(cn) || !all(ids %in% cn)) {
+      stop("measurements must have unique column names containing every graph vertex name.")
+    }
+    measurements <- measurements[, ids, drop = FALSE]
+    if (any(apply(measurements, 2, stats::sd) == 0)) {
+      stop("Every graph feature must have nonzero variance in measurements.")
+    }
+    similarity <- WGCNA::adjacency(measurements, type = "unsigned", power = wgcna_power)
+  } else {
+    if (!requireNamespace("SNFtool", quietly = TRUE)) {
+      stop("Package 'SNFtool' is required for similarity network fusion.")
+    }
+    if (!is.list(similarities) || length(similarities) < 2L) {
+      stop("similarities must contain at least two feature-by-feature similarity matrices.")
+    }
+    if (snf_neighbors >= n) stop("snf_neighbors must be less than the number of graph vertices.")
+    affinities <- lapply(seq_along(similarities), function(i) {
+      x <- similarities[[i]]
+      if (!is.matrix(x) || !is.numeric(x) || nrow(x) != ncol(x) ||
+          any(!is.finite(x)) || any(x < 0 | x > 1)) {
+        stop("Similarity matrix ", i, " must be square, finite, numeric, and between 0 and 1.")
+      }
+      rn <- rownames(x)
+      cn <- colnames(x)
+      if (is.null(rn) || is.null(cn) || anyNA(rn) || anyNA(cn) ||
+          anyDuplicated(rn) || anyDuplicated(cn) || !all(ids %in% rn) || !all(ids %in% cn)) {
+        stop("Similarity matrix ", i, " must have unique row and column names containing every graph vertex name.")
+      }
+      x <- x[ids, ids, drop = FALSE]
+      if (!isTRUE(all.equal(x, t(x), tolerance = 1e-8, check.attributes = FALSE))) {
+        stop("Similarity matrix ", i, " must be symmetric.")
+      }
+      distance <- 1 - x
+      diag(distance) <- 0
+      SNFtool::affinityMatrix(distance, K = snf_neighbors, sigma = 0.5)
+    })
+    similarity <- SNFtool::SNF(affinities, K = snf_neighbors, t = 20)
+  }
+  if (any(!is.finite(similarity)) || any(similarity < 0)) {
+    stop(method, " produced invalid similarity values.")
+  }
+  .netid_similarity_edges(similarity, min(neighbors, n - 1L))
+}
+
+.netid_grid_layout <- function(membership, spacing) {
+  groups <- split(seq_along(membership), membership)
+  cell_size <- (ceiling(sqrt(max(lengths(groups)))) + 2) * spacing
+  grid_width <- ceiling(sqrt(length(groups)))
+  coords <- matrix(0, nrow = length(membership), ncol = 2L)
+  for (i in seq_along(groups)) {
+    indices <- groups[[i]]
+    cols <- ceiling(sqrt(length(indices)))
+    pos <- seq_along(indices) - 1L
+    coords[indices, 1] <- ((i - 1L) %% grid_width) * cell_size + (pos %% cols) * spacing
+    coords[indices, 2] <- floor((i - 1L) / grid_width) * cell_size + floor(pos / cols) * spacing
+  }
+  coords
+}
+
+#' Interactively visualize a saved NetID lipid network
+#'
+#' Opens an interactive network widget in the RStudio Viewer when printed.
+#' Drag nodes, zoom, hover for annotations and select a node to highlight its
+#' neighbors. Node labels are graph vertex IDs; colors indicate NetID class.
+#' Large networks use a precomputed igraph layout by default to avoid running a
+#' costly browser-side force simulation. Rendering can still be slow for very
+#' large or dense graphs.
+#'
+#' @param network_file Path to a qs2 file containing an igraph object, as
+#'   produced by `PerformExpNetAnalysis()`.
+#' @param physics Whether to use the browser's force-directed layout. The
+#'   default `NULL` enables it for up to 2,000 vertices and disables it for
+#'   larger networks when `layout = "auto"`. Explicit precomputed layouts
+#'   require `FALSE` or `NULL`; `"forceatlas2"` requires `TRUE` or `NULL`.
+#' @param height Widget height, for example `"700px"`.
+#' @param width Widget width, such as `"100%"`, `"1200px"`, or a numeric
+#'   pixel value. `NULL` uses the default widget width. This does not resize
+#'   the RStudio Viewer pane itself.
+#' @param node_size Optional positive numeric radius of the dot-shaped nodes
+#'   in network units; `NULL` retains the existing default size.
+#' @param clustering Optional `"leiden"` or `"louvain"` community detection.
+#'   Communities use the unweighted undirected union of original and derived
+#'   edges, and replace class colors with cluster colors.
+#' @param network_method Optional `"WGCNA"` or `"SNF"` derived network. Its
+#'   strongest edges are overlaid on the original NetID edges, which are kept.
+#'   This affects only the widget, not the saved graph.
+#' @param measurements For WGCNA, a finite numeric sample-by-feature matrix
+#'   with at least three samples and unique column names matching graph vertex
+#'   names. WGCNA uses unsigned Pearson correlation.
+#' @param similarities For SNF, at least two symmetric numeric feature-by-feature
+#'   similarity matrices with values between zero and one and row and column
+#'   names matching graph vertex names. Distance is defined as `1 - similarity`.
+#' @param neighbors Number of strongest positive derived neighbors to select per
+#'   vertex before symmetrizing; defaults to 10.
+#' @param wgcna_power WGCNA unsigned adjacency soft-threshold power, default 1.
+#'   Choose and validate it for the dataset.
+#' @param snf_neighbors SNF affinity and fusion neighborhood size, default 20;
+#'   it must be smaller than the number of vertices. SNF uses sigma 0.5 and 20
+#'   iterations.
+#' @param layout Network layout: `"auto"` preserves the existing behavior;
+#'   `"drl"`, `"graphopt"`, `"fr"` (Fruchterman-Reingold), and `"circle"`
+#'   use igraph layouts; `"grid"` spaces nodes on a grid to reduce overlap;
+#'   `"cluster"` arranges each detected community in a separate grid and
+#'   requires `clustering`; `"forceatlas2"` uses the browser's ForceAtlas2-based
+#'   physics solver with overlap avoidance. Grid spacing accounts for
+#'   `node_size` but does not prevent label overlap. Explicit igraph and grid
+#'   layouts disable physics so coordinates remain stable. ForceAtlas2 and
+#'   graphopt can be slow on large networks.
+#' @details WGCNA and SNF create dense matrices and may require several GB of
+#'   memory for thousands of features. `WGCNA` or `SNFtool`, respectively, is
+#'   required only when that method is selected. Derived edges are dashed and
+#'   represent statistical similarity, not confirmed chemical transformations.
+#'   Set a random seed before calling for reproducible layouts and clusters.
+#' @return A visNetwork htmlwidget, suitable for printing in RStudio or saving
+#'   with `htmlwidgets::saveWidget()`.
+#' @export
+#' @examples
+#' \dontrun{
+#' network <- VisualizeLipidsNetWork("NetID_network.qs2")
+#' network
+#' # Matrix columns must be NetID graph vertex names (ilp_node_id).
+#' network <- VisualizeLipidsNetWork("NetID_network.qs2",
+#'   clustering = "leiden", network_method = "WGCNA",
+#'   measurements = sample_by_feature_matrix, wgcna_power = 1)
+#' network
+#' }
+VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
+                                   physics = NULL, height = "700px",
+                                   width = NULL, node_size = NULL,
+                                   clustering = NULL, network_method = NULL,
+                                   measurements = NULL, similarities = NULL,
+                                   neighbors = 10L, wgcna_power = 1,
+                                   snf_neighbors = 20L, layout = "auto") {
+  if (!is.character(network_file) || length(network_file) != 1L ||
+      is.na(network_file) || !nzchar(network_file) || !file.exists(network_file)) {
+    stop("network_file must be the path to an existing qs2 file.")
+  }
+  if (!is.null(physics) &&
+      (!is.logical(physics) || length(physics) != 1L || is.na(physics))) {
+    stop("physics must be TRUE, FALSE, or NULL.")
+  }
+  if (!is.null(node_size) &&
+      (!is.numeric(node_size) || length(node_size) != 1L ||
+       !is.finite(node_size) || node_size <= 0)) {
+    stop("node_size must be a positive finite number or NULL.")
+  }
+  if (!is.null(clustering)) clustering <- match.arg(clustering, c("leiden", "louvain"))
+  if (!is.null(network_method)) network_method <- match.arg(network_method, c("WGCNA", "SNF"))
+  layout <- match.arg(layout, c("auto", "drl", "graphopt", "fr", "circle",
+                                "grid", "cluster", "forceatlas2"))
+  if (layout == "cluster" && is.null(clustering)) {
+    stop("layout = 'cluster' requires clustering = 'leiden' or 'louvain'.")
+  }
+  if (layout == "forceatlas2" && identical(physics, FALSE)) {
+    stop("layout = 'forceatlas2' requires physics = TRUE or NULL.")
+  }
+  if (!layout %in% c("auto", "forceatlas2") && identical(physics, TRUE)) {
+    stop("Precomputed layouts require physics = FALSE or NULL.")
+  }
+  positive_integer <- function(x) {
+    is.numeric(x) && length(x) == 1L && is.finite(x) && x >= 1 && x == floor(x)
+  }
+  if (!is.null(network_method) && !positive_integer(neighbors)) {
+    stop("neighbors must be a positive integer.")
+  }
+  if (identical(network_method, "WGCNA") &&
+      (!is.numeric(wgcna_power) || length(wgcna_power) != 1L ||
+       !is.finite(wgcna_power) || wgcna_power <= 0)) {
+    stop("wgcna_power must be a positive finite number.")
+  }
+  if (identical(network_method, "SNF") && !positive_integer(snf_neighbors)) {
+    stop("snf_neighbors must be a positive integer.")
+  }
+  if (!requireNamespace("visNetwork", quietly = TRUE)) {
+    stop("Package 'visNetwork' is required; install it with install.packages('visNetwork').")
+  }
+  graph <- qs2::qs_read(network_file)
+  if (!igraph::is_igraph(graph)) stop("The file does not contain an igraph object.")
+  if (igraph::vcount(graph) == 0L) stop("The network contains no vertices to visualize.")
+
+  n <- igraph::vcount(graph)
+  if (is.null(physics)) {
+    physics <- if (layout == "auto") n <= 2000L else layout == "forceatlas2"
+  }
+  attrs <- igraph::vertex_attr(graph)
+  get_attr <- function(name) {
+    value <- attrs[[name]]
+    if (is.null(value)) return(rep("", n))
+    as.character(value)
+  }
+  escape_html <- function(x) {
+    x[is.na(x)] <- ""
+    x <- gsub("&", "&amp;", x, fixed = TRUE)
+    x <- gsub("<", "&lt;", x, fixed = TRUE)
+    x <- gsub(">", "&gt;", x, fixed = TRUE)
+    gsub("\"", "&quot;", x, fixed = TRUE)
+  }
+  vertex_names <- get_attr("name")
+  vertex_names[is.na(vertex_names) | !nzchar(vertex_names)] <-
+    as.character(which(is.na(vertex_names) | !nzchar(vertex_names)))
+  classes <- get_attr("class")
+  colors <- c("Metabolite" = "#2E7D32", "Putative metabolite" = "#FFA726",
+              "Artifact" = "#757575", "Unknown" = "#BDBDBD")
+  node_color <- unname(colors[classes])
+  node_color[is.na(node_color)] <- "#90A4AE"
+  nodes <- data.frame(
+    id = seq_len(n), label = vertex_names, color = node_color,
+    title = paste0("<b>Feature: </b>", escape_html(vertex_names),
+                   "<br><b>Class: </b>", escape_html(classes),
+                   "<br><b>Annotation: </b>", escape_html(get_attr("path")),
+                   "<br><b>Formula: </b>", escape_html(get_attr("formula")),
+                   "<br><b>NetID medMz: </b>", escape_html(get_attr("medMz")),
+                   "<br><b>NetID medRt: </b>", escape_html(get_attr("medRt"))),
+    stringsAsFactors = FALSE
+  )
+  ends <- igraph::as_edgelist(graph, names = FALSE)
+  edge_class <- igraph::edge_attr(graph, "category")
+  if (is.null(edge_class)) edge_class <- rep("", nrow(ends))
+  edges <- data.frame(from = ends[, 1], to = ends[, 2],
+                      title = escape_html(as.character(edge_class)),
+                      stringsAsFactors = FALSE)
+  if (igraph::is_directed(graph)) edges$arrows <- rep("to", nrow(edges))
+  if (!is.null(network_method)) {
+    derived <- .netid_derived_network(graph, network_method, measurements, similarities,
+                                      neighbors, wgcna_power, snf_neighbors)
+    derived_edges <- data.frame(
+      from = derived$from, to = derived$to,
+      title = paste0(network_method, " similarity: ", signif(derived$weight, 4)),
+      dashes = TRUE, stringsAsFactors = FALSE
+    )
+    edges$dashes <- rep(FALSE, nrow(edges))
+    if (igraph::is_directed(graph)) derived_edges$arrows <- rep("", nrow(derived_edges))
+    edges <- rbind(edges, derived_edges[, names(edges), drop = FALSE])
+  }
+  if (!is.null(clustering) || (!physics && layout != "auto")) {
+    cluster_graph <- igraph::make_empty_graph(n = n, directed = FALSE)
+    if (nrow(edges) > 0L) {
+      cluster_graph <- igraph::add_edges(cluster_graph, as.vector(t(as.matrix(edges[, c("from", "to")]))))
+      cluster_graph <- igraph::simplify(cluster_graph)
+    }
+  }
+  if (!is.null(clustering)) {
+    membership <- if (igraph::ecount(cluster_graph) == 0L) {
+      seq_len(n)
+    } else if (clustering == "leiden") {
+      igraph::membership(igraph::cluster_leiden(cluster_graph, objective_function = "modularity",
+                                                weights = NA))
+    } else {
+      igraph::membership(igraph::cluster_louvain(cluster_graph, weights = NA))
+    }
+    groups <- sort(unique(membership))
+    palette <- grDevices::hcl.colors(length(groups), palette = "Dynamic")
+    nodes$color <- palette[match(membership, groups)]
+    nodes$title <- paste0(nodes$title, "<br><b>Cluster: </b>", membership)
+  }
+  if (!physics) {
+    if (layout == "auto") {
+      coords <- if (n == 1L) matrix(c(0, 0), nrow = 1L) else igraph::layout_with_drl(graph)
+      coords <- coords * 30
+    } else if (layout %in% c("grid", "cluster")) {
+      spacing <- 2 * if (is.null(node_size)) 25 else node_size
+      coords <- .netid_grid_layout(if (layout == "cluster") membership else rep(1L, n),
+                                   spacing + 10)
+    } else if (n == 1L) {
+      coords <- matrix(c(0, 0), nrow = 1L)
+    } else {
+      if (n > 2000L && layout %in% c("graphopt", "fr")) {
+        warning(layout, " layout may take a long time for ", n, " vertices.")
+      }
+      coords <- switch(layout,
+                       drl = igraph::layout_with_drl(cluster_graph),
+                       graphopt = igraph::layout_with_graphopt(cluster_graph),
+                       fr = igraph::layout_with_fr(cluster_graph, weights = NA),
+                       circle = igraph::layout_in_circle(cluster_graph)) * 30
+    }
+    nodes$x <- coords[, 1]
+    nodes$y <- coords[, 2]
+  }
+
+  widget <- visNetwork::visNetwork(nodes, edges, width = width, height = height)
+  if (!is.null(node_size)) {
+    widget <- visNetwork::visNodes(widget, size = node_size)
+  }
+  widget <- visNetwork::visOptions(widget, highlightNearest = TRUE,
+                                   nodesIdSelection = TRUE)
+  widget <- visNetwork::visInteraction(widget, hover = TRUE, navigationButtons = TRUE,
+                                       hideEdgesOnDrag = TRUE, hideEdgesOnZoom = TRUE)
+  widget <- visNetwork::visEdges(widget, smooth = FALSE)
+  if (layout == "forceatlas2") {
+    visNetwork::visPhysics(widget, enabled = TRUE, solver = "forceAtlas2Based",
+                           forceAtlas2Based = list(avoidOverlap = 1))
+  } else {
+    visNetwork::visPhysics(widget, enabled = physics)
+  }
+}
 
 #utils
 {
@@ -5536,7 +5915,7 @@ PerformExpNetAnalysis <- function(mSet,
   }
   
   # NetID_interface ####
-  NetID_interface = function(Related_files, dataset){
+  NetID_interface = function(Related_files, dataset, network_file = "NetID_network.qs2"){
     #sink(file = paste(MASTER_ADDRESS, "/log/NetID_log.txt", sep = ""), split=TRUE)
     printtime = Sys.time()
     timestamp = paste(unlist(regmatches(printtime, gregexpr("[[:digit:]]+", printtime))),collapse = '')
@@ -5669,13 +6048,14 @@ PerformExpNetAnalysis <- function(mSet,
       
       LPSet = path_annotation(LPSet, NetworkSet, solution = "ilp_solution")
       
-      save(NodeSet, EdgeSet_all, LibrarySet, StructureSet_df, LPSet, NetworkSet, file ="NetID_output.RData")
+      #save(NodeSet, EdgeSet_all, LibrarySet, StructureSet_df, LPSet, NetworkSet, file ="NetID_output.RData")
       print(Sys.time()-time5)
     }
     
     # Output ####
     {
       NetID_output =  get_NetID_output(LPSet, NodeSet, Related_files$global_parameter$mode, simplified = TRUE)
+      .save_netid_network(NetworkSet, LPSet, network_file)
     }
     cat(crayon::green("NetID total run time:"))
     print(Sys.time()-printtime)
