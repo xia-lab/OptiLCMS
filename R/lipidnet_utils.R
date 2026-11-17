@@ -3882,12 +3882,18 @@ PerformExpNetAnalysis <- function(mSet,
     input_mode = Related_files$global_parameter$mode
     
     node_inten = sapply(NodeSet, get_inten) %>% as.numeric()
+    elem_table = getElemTable()   # read once, not once per edge
+    # theoretical abundance of each edge's own isotope; NA when it cannot be computed
+    edge_abundance = function(formula, isotope){
+      a = isotopic_abundance(formula, isotope, elem_table)
+      if(length(a) == 1) as.numeric(a) else NA_real_
+    }
     ilp_edges_isotope = ilp_edges %>%
       filter(category == "Natural_abundance") %>%
       mutate(inten1 = node_inten[node1],
              inten2 = node_inten[node2]) %>%
-      mutate(inten_ratio_measured = inten2 - inten1, 
-             inten_ratio_calculated = log10(as.numeric(mapply(isotopic_abundance, .$formula1, .$linktype)[1])),
+      mutate(inten_ratio_measured = inten2 - inten1,
+             inten_ratio_calculated = log10(as.numeric(mapply(edge_abundance, formula1, linktype, USE.NAMES = FALSE))),
              measured_calculated_ratio = 10^(inten_ratio_measured-inten_ratio_calculated)) %>%
       mutate(p_obs = dnorm(measured_calculated_ratio, 1, score_sigma_isotope+10^(inten_cutoff_isotope-pmin(inten1, inten2))),
              p_theory = dnorm(1, 1, score_sigma_isotope+10^(inten_cutoff_isotope-pmin(inten1, inten2)))) %>%
