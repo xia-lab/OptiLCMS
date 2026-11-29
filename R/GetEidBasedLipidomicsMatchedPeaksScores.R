@@ -45,20 +45,27 @@
               Resolution = resolution, Charge = charge, stringsAsFactors = FALSE))
   }
   if (is.list(spectrum)) {
-    rows <- lapply(spectrum, function(peak) {
-      if (!is.list(peak)) return(NULL)
-      data.frame(
-        Mass = as.numeric(.eid_value(peak, c("Mass", "mass", "Mz", "mz"), NA_real_)),
-        Intensity = as.numeric(.eid_value(peak, c("Intensity", "intensity"), 0)),
-        Resolution = as.numeric(.eid_value(peak, c("Resolution", "resolution"), .eid_value(peak, c("Intensity", "intensity"), 0))),
-        Charge = as.numeric(.eid_value(peak, c("Charge", "charge", "OriginalIntensity", "original_intensity"), .eid_value(peak, c("Intensity", "intensity"), 0))),
-        Comment = as.character(.eid_value(peak, c("Comment", "comment"), "")),
-        SpectrumComment = as.character(.eid_value(peak, c("SpectrumComment", "spectrum_comment"), "")),
-        AbsolutelyRequired = as.logical(.eid_value(peak, c("IsAbsolutelyRequiredFragmentForAnnotation", "AbsolutelyRequired"), FALSE)),
+    peaks <- spectrum[vapply(spectrum, is.list, logical(1L))]
+    if (length(peaks) > 0L) {
+      peak_names <- names(peaks)
+      peaks <- unname(peaks)
+      intensity <- vapply(peaks, function(peak) as.numeric(.eid_value(peak, c("Intensity", "intensity"), 0)), numeric(1L))
+      rows <- data.frame(
+        Mass = vapply(peaks, function(peak) as.numeric(.eid_value(peak, c("Mass", "mass", "Mz", "mz"), NA_real_)), numeric(1L)),
+        Intensity = intensity,
+        Resolution = vapply(seq_along(peaks), function(i) as.numeric(.eid_value(peaks[[i]], c("Resolution", "resolution"), intensity[i])), numeric(1L)),
+        Charge = vapply(seq_along(peaks), function(i) as.numeric(.eid_value(peaks[[i]], c("Charge", "charge", "OriginalIntensity", "original_intensity"), intensity[i])), numeric(1L)),
+        Comment = vapply(peaks, function(peak) as.character(.eid_value(peak, c("Comment", "comment"), "")), character(1L)),
+        SpectrumComment = vapply(peaks, function(peak) as.character(.eid_value(peak, c("SpectrumComment", "spectrum_comment"), "")), character(1L)),
+        AbsolutelyRequired = vapply(peaks, function(peak) as.logical(.eid_value(peak, c("IsAbsolutelyRequiredFragmentForAnnotation", "AbsolutelyRequired"), FALSE)), logical(1L)),
         stringsAsFactors = FALSE)
-    })
-    rows <- rows[!vapply(rows, is.null, logical(1L))]
-    if (length(rows) > 0L) return(do.call(rbind, rows))
+      if (!is.null(peak_names)) {
+        prototype <- data.frame(.row = 0)
+        name_rows <- do.call(rbind, setNames(rep(list(prototype), length(peaks)), peak_names))
+        attr(rows, "row.names") <- attr(name_rows, "row.names")
+      }
+      return(rows)
+    }
   }
   data.frame()
 }

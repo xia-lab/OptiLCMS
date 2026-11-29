@@ -14,7 +14,8 @@ PerformLipidsAnalysis(
   top_n = 5L,
   parameter = NULL,
   source_type = "MspDB",
-  use_isotopes = FALSE
+  use_isotopes = FALSE,
+  ncore = 1L
 )
 }
 \arguments{
@@ -28,7 +29,8 @@ PerformLipidsAnalysis(
 
 \item{max_per_table}{Integer, max candidates fetched from each table.}
 
-\item{top_n}{Integer, number of top-scoring hits kept for each feature.}
+\item{top_n}{Integer, number of top-scoring hits kept for each feature.
+For generated OAD/EID candidates, all hits tied at the cutoff are retained.}
 
 \item{parameter}{Optional search parameter list used by \code{calculate_score}.
 When omitted, \code{new_ms_ref_search_parameter()} is used. To select the
@@ -36,7 +38,24 @@ collision-energy spectrum model for generated lipid candidates, set its
 \code{CollisionType} field to \code{"OAD"}, \code{"EID"}, or \code{"EIEIO"}; for example,
 \code{parameter <- new_ms_ref_search_parameter(); parameter$CollisionType <- "EID"}.
 The collision type is used for real-time spectrum generation only when
-\code{source_type = "GeneratedLipid"}.}
+\code{source_type = "GeneratedLipid"}. For generated EID/OAD references,
+\code{candidate_selection} is \code{"all"} by default; set
+\code{parameter$candidate_selection <- "top_match"} to expand only the
+highest-scoring non-generated reference match.
+The database-fragment prefilter is enabled for generated EID/OAD searches;
+set \code{parameter$database_fragment_prefilter <- FALSE} to disable it.
+For generated EID references, \code{parameter$hydroxyl_position_mode}
+defaults to \code{"curated"}; set it to \code{"all"} to enumerate all
+available hydroxyl positions as before.
+\code{parameter$lipid_bond_rules} selects the acyl and sphingoid
+double-bond rules and the EID hydroxyl candidate dictionary.
+The choices are \code{"mammalian"} (default) and \code{"plant"}.
+Plant rules propose 16:1(3E) for phosphatidylglycerol at sn-2 when
+chain order is available. Sphingoid rules include delta-8 in plant mode
+and delta-14 in mammalian mode. Explicit double-bond positions are retained.
+Set \code{parameter$hydroxyl_prefilter <- TRUE} to enable the experimental
+hydroxyl prefilter, and optionally set \code{parameter$hydroxyl_prefilter_top_k}
+to a positive integer (default 10).}
 
 \item{source_type}{Character source tag passed to \code{calculate_score}.
 Use \code{"GeneratedLipid"} together with \code{parameter$CollisionType}
@@ -45,16 +64,37 @@ reference spectrum during analysis; other source types keep the database
 spectrum unchanged.}
 
 \item{use_isotopes}{Logical, whether to extract scan isotope envelope around precursor and fetch reference isotope patterns (default FALSE).}
+
+\item{ncore}{Positive integer number of workers for candidate scoring (default 1).
+Multiple workers score candidates within each feature; candidate expansion
+and database searching remain serial. Workers require additional memory.}
 }
 \value{
 Updated \code{mSet} object with:
 \itemize{
 \item \code{mSet@MSnResults$LipidMatchRes}: per-feature ranked scoring results.
+With \code{parameter$candidate_selection} set to \code{"top_match"} for generated EID/OAD,
+\code{SeedStatus} records whether a reference match was found, and
+\code{SeedScore} and \code{SeedCandidate} preserve the selected database
+annotation when present. \code{CandidateCount} remains the original
+number of precursor-matched records.
+When the experimental hydroxyl prefilter is applied, \code{HydroxylPrefilter}
+reports the number of candidates before filtering, candidates removed,
+groups evaluated, groups with sufficient evidence, groups capped without
+sufficient evidence and groups whose ties were split.
+\code{DatabaseFragmentPrefilter} reports the number of candidates before
+and removed by the database-fragment test when enabled. Counts are
+expanded hypotheses after any hydroxyl prefilter, not original records.
 \item \code{mSet@MSnResults$LipidTopHits}: summary table of the top-\code{top_n} hits per feature.
 Its \code{ReferenceDoubleBondAnnotation} column contains the reference
 candidate's lipid name when it explicitly specifies double-bond positions
 for EID or OAD; otherwise it is \code{NA}. These are reference annotations,
 not positions independently localized or confirmed by the scoring workflow.
+\code{GeneratedDoubleBondHypothesis} contains the predicted candidate name
+when an OAD/EID positional hypothesis was generated, and \code{NA} otherwise.
+A hypothesis is not a confirmed double-bond assignment. \code{InChIKey} and
+\code{LibraryID} identify the original database record, not necessarily
+the generated isomer.
 }
 }
 \description{
@@ -71,10 +111,133 @@ To use OAD-generated references:
 \preformatted{
 parameter <- new_ms_ref_search_parameter()
 parameter$CollisionType <- "OAD"
+parameter$lipid_bond_rules <- "plant" # optional; default is "mammalian"
+parameter$candidate_selection <- "top_match" # optional; default is "all"
 mSet <- PerformLipidsAnalysis(mSet, parameter = parameter,
                               source_type = "GeneratedLipid")
 }
 Replace \code{"OAD"} with \code{"EID"} to use EID-generated references.
+For supported unoxidized acyl lipids, including cardiolipin and cholesterol
+esters and ether PC/PE lipids (plus selected isotope-labelled lipids for OAD), positional candidates
+are expanded from all precursor-matched database records, including sum
+compositions, before generating and scoring their reference spectra. Set
+\code{parameter$candidate_selection <- "top_match"} to expand only the best
+non-generated reference match instead.
+Seed selection uses OptiLCMS non-generated scoring and its match thresholds;
+this is not guaranteed to reproduce MSDIAL's seed scoring. If no reference
+match is found, no generated hypotheses are scored and suggested database
+annotations, if any, are returned instead. If no generated spectrum can be
+scored, the original seed is returned. Ties between seed scores are resolved
+by the original candidate order. OAD
+uses a minimum chain length of 12 for sum-composition decomposition; EID
+uses 8. OAD molecular-species chains are ordered by double-bond count
+and carbon count, as in MSDIAL. Expansion may be computationally expensive.
+Before final scoring, the database-fragment prefilter requires at least two
+experimental peaks within strictly less than 0.01 Da of a database peak.
+It uses all peaks, including precursor peaks, without intensity filtering;
+multiple experimental peaks may match the same database peak. Empty
+database spectra fail the test. This is a potentially lossy filter: database
+spectra may differ from generated EID/OAD spectra, so valid candidates may be
+discarded. The workflow warns when candidates are removed. It runs after
+seed selection and hypothesis expansion, so it does not reduce their cost.
+In \code{"curated"} mode, EID uses a dictionary keyed by chain type, carbon
+count, product double-bond positions and oxygen count. It includes
+documented structures such as selected free oxylipins and phytosphingosine,
+additional position hypotheses, and combinations generated by rules for
+very-long-chain fatty acids. These are positional candidates for spectral
+matching. Evidence for a free fatty acid applies to that structure, and
+occurrence in an esterified lipid, tissue, or species requires its own
+evidence. Matching entries can supply missing double-bond positions for
+oxidized chains. If no entry matches, the oxygen annotation stays unresolved
+and the workflow warns. Explicit hydroxyl positions are preserved.
+OAD uses the selected double-bond rules.
+The separate \code{BuildLipidSpectraDatabase()} builder still uses exhaustive
+EID hydroxyl enumeration.
+The optional hydroxyl prefilter is unvalidated and may discard correct
+structures or the best full-scoring result. It applies only to generated EID
+PC, PE, PS, PG, PI, PA, ether PC/PE, LPC, LPE, LPG, LPI, LPS, DG, TG
+and Cer_NP candidates with one explicitly hydroxylated chain and resolved
+double bonds. SHexCer is also eligible when the sphingoid chain has the
+standard \code{;O2} notation and its acyl chain is explicitly hydroxylated.
+PC, PE, PS, ether PC/PE, LPC, LPE and LPS require \code{[M+H]+}; the other
+supported glycerolipid classes also allow \code{[M+NH4]+}. Cer_NP accepts
+\code{[M+H]+} and \code{[M+H-H2O]+}; SHexCer accepts \code{[M+H]+} and
+\code{[M+Na]+}. The filter uses the generator's
+class- and adduct-specific ladder neutral losses. Within each database
+record, adduct, chain order and double-bond pattern, it ranks hydroxyl
+placements by the number of
+position-discriminating EID ladder cleavages with a matching observed peak.
+It retains at most \code{parameter$hydroxyl_prefilter_top_k} placements per
+eligible group, breaking ties by input order. This cap also applies when
+fewer than two discriminating cleavages support a placement, including when
+no peaks match. In those cases the selection may be arbitrary and is not
+evidence of localization. A warning reports groups capped with insufficient
+evidence or split ties. This count-based ranking differs from intensity-based
+dynamic programming. Other candidates, including OAD
+candidates and other structures with multiple oxidized chains, remain unchanged.
+The filter runs after hypothesis expansion, so it does not reduce expansion memory.
+Duplicate generated hypotheses with the same neutral mass and adduct are
+scored once, using the first database record; other records' identifiers and
+metadata are not retained for that hypothesis. Candidates without generated
+hypotheses remain separate.
+Existing E/Z labels are retained when other double-bond positions are
+generated; MSDIAL's omega-series enumeration can discard these labels.
+OAD also expands position-level ether LPC/LPE with one empty \code{0:0}
+chain, using MSDIAL's default ether-lyso spectrum generator.
+EID single-chain LPC, LPE, LPG, LPI and LPS candidates are expanded into
+both sn arrangements, such as \code{LPC 18:2(9,12)/0:0} and
+\code{LPC 0:0/18:2(9,12)}.
+EID PC, PE, PS, LPC, LPE and LPS spectra require \code{[M+H]+}; EID DG, TG,
+PA, PG, PI, LPG and LPI spectra require \code{[M+H]+} or \code{[M+NH4]+};
+hypotheses with unsupported adducts are not scored.
+OAD and EID also expand position-level sphingomyelin and Cer/Cer_NS/Cer_NDS
+ceramides with a sphingoid chain expressed as \code{;O2} or
+\code{(1OH,3OH)} and an unoxidized acyl chain. EID also expands SM and
+ceramide sum compositions with \code{;O2} and requires \code{[M+H]+} or
+\code{[M+Na]+} for SM. OAD expands SM and ceramide sums with \code{;O2}, using
+corrected oxidation distribution rather than the inspected MSDIAL sum-chain
+behavior. SM and ceramide OAD fragments localize the acyl chain, not the sphingoid chain.
+OAD also expands \code{SM_d9} and \code{Cer_NS_d7} with the same chain rules.
+EID and OAD expand Cer_AS/Cer_ADS and Cer_BS/Cer_BDS with respectively
+\code{(2OH)} or \code{(3OH)} on the acyl chain, including \code{;O3} sum
+compositions. EID also supports the corresponding position-level \code{Cer}
+names, and accepts \code{[M+H]+} or \code{[M+H-H2O]+} but not \code{[M+Na]+}.
+OAD uses an experimental extension of the ordinary ceramide generator for
+these classes; it has not been validated by MSDIAL.
+EID and OAD expand Cer_NP, Cer_AP and Cer_ABP with a saturated sphingoid chain
+containing three hydroxyls, and their \code{;O3}, \code{;O4} and \code{;O5}
+sum compositions, respectively. Cer_AP and Cer_ABP require \code{(2OH)} and
+\code{(2OH,3OH)} on the acyl chain. EID uses MSDIAL's non-EID phytoceramide
+generator; Cer_ABP is not registered in MSDIAL's EID facade. OAD uses an
+experimental extension of MSDIAL's ordinary ceramide generator, not an
+MSDIAL-validated phytoceramide model; the workflow warns when it is used.
+OAD leaves unspecified sphingoid hydroxyl positions unresolved.
+EID also expands HexCer_NS and HexCer_NDS with a \code{;O2} sphingoid chain
+and unoxidized acyl chain, including \code{;O2} sums, using MSDIAL's non-EID
+HexCer generator. Only its \code{[M+Na]+} spectra include double-bond ladders.
+HexCer_NDS is not registered in MSDIAL's EID facade. The workflow warns
+when experimental EID or OAD class extensions are used; generated spectra
+expose \code{ExperimentalEID} or \code{ExperimentalOAD} markers.
+EID expands SHexCer \code{;O2} sphingoid structures with an unoxidized or
+hydroxylated acyl chain. Its class and chain peaks follow MSDIAL's default
+SHexCer generator. The positional ladders are an experimental extension of
+the commented-out ladder calls in that generator, not an MSDIAL-validated
+model, and may give incorrect rankings. OAD SHexCer is not supported.
+For single-chain oxidized LPC/LPE/LPG/LPI/LPS and chain-resolved oxidized PC/PE/PG/PI/PS/PA/DG/TG, OAD
+preserves unspecified oxidation positions, while EID enumerates hydroxyl
+positions and, for molecular-species inputs, both sn arrangements.
+EID also scores the original position-level reference when its double bonds
+are resolved but its hydroxyl positions are not, as in MSDIAL.
+OAD also expands oxidized LPA; EID does not. Oxidized ether PC/PE and
+oxidized PC/PE/PG/PI/PS/PA/DG/TG sum compositions are also expanded
+with these oxidation rules. Oxidation is distributed between chains, correcting
+the inspected MSDIAL sum-chain behavior. As in
+MSDIAL, position-level PE/PG/PI/PS/PA/DG/TG and LPC/LPE/LPG/LPI/LPS/LPA OAD spectra have
+no double-bond fragments.
+Other ether, sphingoid, oxidized and unsupported structures are not expanded;
+a warning is issued and their existing reference-scoring behavior is retained.
+The current spectrum generators and scoring are not fully equivalent to
+MSDIAL and the hypotheses must not be interpreted as confirmed positions.
 EIEIO and EID use distinct scoring paths. EIEIO uses the translated
 EIEIO diagnostic-fragment scorer; EID uses the EID scorer. Set
 \code{parameter$CollisionType} to \code{"EIEIO"} for EIEIO scoring.

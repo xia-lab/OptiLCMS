@@ -123,6 +123,46 @@ lipidomics_get_isotope_pattern_cpp <- function(db_path, lipid_index) {
     .Call(`_OptiLCMS_lipidomics_get_isotope_pattern_cpp`, db_path, lipid_index)
 }
 
+lipid_cache_source_open_cpp <- function(path, names) {
+    .Call(`_OptiLCMS_lipid_cache_source_open_cpp`, path, names)
+}
+
+lipid_cache_source_next_cpp <- function(handle, batch_size) {
+    .Call(`_OptiLCMS_lipid_cache_source_next_cpp`, handle, batch_size)
+}
+
+lipid_cache_source_close_cpp <- function(handle) {
+    invisible(.Call(`_OptiLCMS_lipid_cache_source_close_cpp`, handle))
+}
+
+lipid_cache_open_cpp <- function(path, collision, fingerprint, create) {
+    .Call(`_OptiLCMS_lipid_cache_open_cpp`, path, collision, fingerprint, create)
+}
+
+lipid_cache_close_cpp <- function(handle) {
+    invisible(.Call(`_OptiLCMS_lipid_cache_close_cpp`, handle))
+}
+
+lipid_cache_completed_cpp <- function(handle, name, mass, adduct) {
+    .Call(`_OptiLCMS_lipid_cache_completed_cpp`, handle, name, mass, adduct)
+}
+
+lipid_cache_has_cpp <- function(handle, names, mass, adduct) {
+    .Call(`_OptiLCMS_lipid_cache_has_cpp`, handle, names, mass, adduct)
+}
+
+lipid_cache_write_cpp <- function(handle, source_name, mass, adduct, names, spectra) {
+    invisible(.Call(`_OptiLCMS_lipid_cache_write_cpp`, handle, source_name, mass, adduct, names, spectra))
+}
+
+lipid_cache_complete_cpp <- function(handle, name, mass, adduct, skipped) {
+    invisible(.Call(`_OptiLCMS_lipid_cache_complete_cpp`, handle, name, mass, adduct, skipped))
+}
+
+lipid_cache_read_cpp <- function(path, source_name, hypothesis, mass, adduct, limit, offset) {
+    .Call(`_OptiLCMS_lipid_cache_read_cpp`, path, source_name, hypothesis, mass, adduct, limit, offset)
+}
+
 lipidomics_db_search_precursor_cpp <- function(database_path, precursor_mz, ppm, max_candidates = 300L, max_per_table = 100L) {
     .Call(`_OptiLCMS_lipidomics_db_search_precursor_cpp`, database_path, precursor_mz, ppm, max_candidates, max_per_table)
 }

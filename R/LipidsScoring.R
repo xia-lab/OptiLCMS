@@ -1059,7 +1059,8 @@ new_ms_ref_search_parameter <- function(
     squared_reverse_dot_product_cutoff  = 0.36,
     matched_peaks_percentage_cutoff     = 0.0,
     minimum_spectrum_match              = 0,
-    collision_type                      = "CID"
+    collision_type                      = "CID",
+    lipid_bond_rules                    = "mammalian"
 ) {
   list(
     Ms1Tolerance                       = ms1_tolerance,
@@ -1075,6 +1076,10 @@ new_ms_ref_search_parameter <- function(
     SquaredReverseDotProductCutOff     = squared_reverse_dot_product_cutoff,
     MatchedPeaksPercentageCutOff       = matched_peaks_percentage_cutoff,
     MinimumSpectrumMatch               = minimum_spectrum_match,
-    CollisionType                      = collision_type
+    CollisionType                      = collision_type,
+    candidate_selection                = "all",
+    database_fragment_prefilter        = TRUE,
+    hydroxyl_position_mode             = "curated",
+    lipid_bond_rules                   = lipid_bond_rules
   )
 }

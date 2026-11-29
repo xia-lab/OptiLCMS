@@ -306,6 +306,138 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// lipid_cache_source_open_cpp
+SEXP lipid_cache_source_open_cpp(std::string path, CharacterVector names);
+RcppExport SEXP _OptiLCMS_lipid_cache_source_open_cpp(SEXP pathSEXP, SEXP namesSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type path(pathSEXP);
+    Rcpp::traits::input_parameter< CharacterVector >::type names(namesSEXP);
+    rcpp_result_gen = Rcpp::wrap(lipid_cache_source_open_cpp(path, names));
+    return rcpp_result_gen;
+END_RCPP
+}
+// lipid_cache_source_next_cpp
+List lipid_cache_source_next_cpp(SEXP handle, int batch_size);
+RcppExport SEXP _OptiLCMS_lipid_cache_source_next_cpp(SEXP handleSEXP, SEXP batch_sizeSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type handle(handleSEXP);
+    Rcpp::traits::input_parameter< int >::type batch_size(batch_sizeSEXP);
+    rcpp_result_gen = Rcpp::wrap(lipid_cache_source_next_cpp(handle, batch_size));
+    return rcpp_result_gen;
+END_RCPP
+}
+// lipid_cache_source_close_cpp
+void lipid_cache_source_close_cpp(SEXP handle);
+RcppExport SEXP _OptiLCMS_lipid_cache_source_close_cpp(SEXP handleSEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type handle(handleSEXP);
+    lipid_cache_source_close_cpp(handle);
+    return R_NilValue;
+END_RCPP
+}
+// lipid_cache_open_cpp
+SEXP lipid_cache_open_cpp(std::string path, std::string collision, std::string fingerprint, bool create);
+RcppExport SEXP _OptiLCMS_lipid_cache_open_cpp(SEXP pathSEXP, SEXP collisionSEXP, SEXP fingerprintSEXP, SEXP createSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type path(pathSEXP);
+    Rcpp::traits::input_parameter< std::string >::type collision(collisionSEXP);
+    Rcpp::traits::input_parameter< std::string >::type fingerprint(fingerprintSEXP);
+    Rcpp::traits::input_parameter< bool >::type create(createSEXP);
+    rcpp_result_gen = Rcpp::wrap(lipid_cache_open_cpp(path, collision, fingerprint, create));
+    return rcpp_result_gen;
+END_RCPP
+}
+// lipid_cache_close_cpp
+void lipid_cache_close_cpp(SEXP handle);
+RcppExport SEXP _OptiLCMS_lipid_cache_close_cpp(SEXP handleSEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type handle(handleSEXP);
+    lipid_cache_close_cpp(handle);
+    return R_NilValue;
+END_RCPP
+}
+// lipid_cache_completed_cpp
+int lipid_cache_completed_cpp(SEXP handle, std::string name, double mass, std::string adduct);
+RcppExport SEXP _OptiLCMS_lipid_cache_completed_cpp(SEXP handleSEXP, SEXP nameSEXP, SEXP massSEXP, SEXP adductSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type handle(handleSEXP);
+    Rcpp::traits::input_parameter< std::string >::type name(nameSEXP);
+    Rcpp::traits::input_parameter< double >::type mass(massSEXP);
+    Rcpp::traits::input_parameter< std::string >::type adduct(adductSEXP);
+    rcpp_result_gen = Rcpp::wrap(lipid_cache_completed_cpp(handle, name, mass, adduct));
+    return rcpp_result_gen;
+END_RCPP
+}
+// lipid_cache_has_cpp
+LogicalVector lipid_cache_has_cpp(SEXP handle, CharacterVector names, double mass, std::string adduct);
+RcppExport SEXP _OptiLCMS_lipid_cache_has_cpp(SEXP handleSEXP, SEXP namesSEXP, SEXP massSEXP, SEXP adductSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type handle(handleSEXP);
+    Rcpp::traits::input_parameter< CharacterVector >::type names(namesSEXP);
+    Rcpp::traits::input_parameter< double >::type mass(massSEXP);
+    Rcpp::traits::input_parameter< std::string >::type adduct(adductSEXP);
+    rcpp_result_gen = Rcpp::wrap(lipid_cache_has_cpp(handle, names, mass, adduct));
+    return rcpp_result_gen;
+END_RCPP
+}
+// lipid_cache_write_cpp
+void lipid_cache_write_cpp(SEXP handle, std::string source_name, double mass, std::string adduct, CharacterVector names, List spectra);
+RcppExport SEXP _OptiLCMS_lipid_cache_write_cpp(SEXP handleSEXP, SEXP source_nameSEXP, SEXP massSEXP, SEXP adductSEXP, SEXP namesSEXP, SEXP spectraSEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type handle(handleSEXP);
+    Rcpp::traits::input_parameter< std::string >::type source_name(source_nameSEXP);
+    Rcpp::traits::input_parameter< double >::type mass(massSEXP);
+    Rcpp::traits::input_parameter< std::string >::type adduct(adductSEXP);
+    Rcpp::traits::input_parameter< CharacterVector >::type names(namesSEXP);
+    Rcpp::traits::input_parameter< List >::type spectra(spectraSEXP);
+    lipid_cache_write_cpp(handle, source_name, mass, adduct, names, spectra);
+    return R_NilValue;
+END_RCPP
+}
+// lipid_cache_complete_cpp
+void lipid_cache_complete_cpp(SEXP handle, std::string name, double mass, std::string adduct, int skipped);
+RcppExport SEXP _OptiLCMS_lipid_cache_complete_cpp(SEXP handleSEXP, SEXP nameSEXP, SEXP massSEXP, SEXP adductSEXP, SEXP skippedSEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< SEXP >::type handle(handleSEXP);
+    Rcpp::traits::input_parameter< std::string >::type name(nameSEXP);
+    Rcpp::traits::input_parameter< double >::type mass(massSEXP);
+    Rcpp::traits::input_parameter< std::string >::type adduct(adductSEXP);
+    Rcpp::traits::input_parameter< int >::type skipped(skippedSEXP);
+    lipid_cache_complete_cpp(handle, name, mass, adduct, skipped);
+    return R_NilValue;
+END_RCPP
+}
+// lipid_cache_read_cpp
+List lipid_cache_read_cpp(std::string path, std::string source_name, std::string hypothesis, double mass, std::string adduct, int limit, int offset);
+RcppExport SEXP _OptiLCMS_lipid_cache_read_cpp(SEXP pathSEXP, SEXP source_nameSEXP, SEXP hypothesisSEXP, SEXP massSEXP, SEXP adductSEXP, SEXP limitSEXP, SEXP offsetSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type path(pathSEXP);
+    Rcpp::traits::input_parameter< std::string >::type source_name(source_nameSEXP);
+    Rcpp::traits::input_parameter< std::string >::type hypothesis(hypothesisSEXP);
+    Rcpp::traits::input_parameter< double >::type mass(massSEXP);
+    Rcpp::traits::input_parameter< std::string >::type adduct(adductSEXP);
+    Rcpp::traits::input_parameter< int >::type limit(limitSEXP);
+    Rcpp::traits::input_parameter< int >::type offset(offsetSEXP);
+    rcpp_result_gen = Rcpp::wrap(lipid_cache_read_cpp(path, source_name, hypothesis, mass, adduct, limit, offset));
+    return rcpp_result_gen;
+END_RCPP
+}
 // lipidomics_db_search_precursor_cpp
 DataFrame lipidomics_db_search_precursor_cpp(std::string database_path, double precursor_mz, double ppm, int max_candidates, int max_per_table);
 RcppExport SEXP _OptiLCMS_lipidomics_db_search_precursor_cpp(SEXP database_pathSEXP, SEXP precursor_mzSEXP, SEXP ppmSEXP, SEXP max_candidatesSEXP, SEXP max_per_tableSEXP) {
@@ -627,6 +759,16 @@ static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_PerformLipidDDADeco", (DL_FUNC) &_OptiLCMS_PerformLipidDDADeco, 19},
     {"_OptiLCMS_PerformDIADeco", (DL_FUNC) &_OptiLCMS_PerformDIADeco, 11},
     {"_OptiLCMS_lipidomics_get_isotope_pattern_cpp", (DL_FUNC) &_OptiLCMS_lipidomics_get_isotope_pattern_cpp, 2},
+    {"_OptiLCMS_lipid_cache_source_open_cpp", (DL_FUNC) &_OptiLCMS_lipid_cache_source_open_cpp, 2},
+    {"_OptiLCMS_lipid_cache_source_next_cpp", (DL_FUNC) &_OptiLCMS_lipid_cache_source_next_cpp, 2},
+    {"_OptiLCMS_lipid_cache_source_close_cpp", (DL_FUNC) &_OptiLCMS_lipid_cache_source_close_cpp, 1},
+    {"_OptiLCMS_lipid_cache_open_cpp", (DL_FUNC) &_OptiLCMS_lipid_cache_open_cpp, 4},
+    {"_OptiLCMS_lipid_cache_close_cpp", (DL_FUNC) &_OptiLCMS_lipid_cache_close_cpp, 1},
+    {"_OptiLCMS_lipid_cache_completed_cpp", (DL_FUNC) &_OptiLCMS_lipid_cache_completed_cpp, 4},
+    {"_OptiLCMS_lipid_cache_has_cpp", (DL_FUNC) &_OptiLCMS_lipid_cache_has_cpp, 4},
+    {"_OptiLCMS_lipid_cache_write_cpp", (DL_FUNC) &_OptiLCMS_lipid_cache_write_cpp, 6},
+    {"_OptiLCMS_lipid_cache_complete_cpp", (DL_FUNC) &_OptiLCMS_lipid_cache_complete_cpp, 5},
+    {"_OptiLCMS_lipid_cache_read_cpp", (DL_FUNC) &_OptiLCMS_lipid_cache_read_cpp, 7},
     {"_OptiLCMS_lipidomics_db_search_precursor_cpp", (DL_FUNC) &_OptiLCMS_lipidomics_db_search_precursor_cpp, 5},
     {"_OptiLCMS_lipidomics_db_search_precursors_blob_cpp", (DL_FUNC) &_OptiLCMS_lipidomics_db_search_precursors_blob_cpp, 6},
     {"_OptiLCMS_lipidomics_map_inchikeys_cpp", (DL_FUNC) &_OptiLCMS_lipidomics_map_inchikeys_cpp, 3},

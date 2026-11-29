@@ -33,6 +33,219 @@ PerformLipidIDMapping <- function(
                               id_type == "Lipid Name")
 }
 
+.lipid_collision_reference_inputs <- function(candidate, precursor_mz, collision_type, ion_mode) {
+  adduct <- if (!is.null(candidate$Adduct) &&
+                !is.na(candidate$Adduct[[1L]]) &&
+                nzchar(as.character(candidate$Adduct[[1L]]))) {
+    as.character(candidate$Adduct)
+  } else if (grepl("-$", ion_mode)) {
+    "[M-H]-"
+  } else {
+    "[M+H]+"
+  }
+  neutral_mass <- suppressWarnings(as.numeric(candidate$ExactMass))
+  if (!is.finite(neutral_mass)) {
+    neutral_mass <- suppressWarnings(as.numeric(candidate$MolecularWeight))
+  }
+  if (!is.finite(neutral_mass)) {
+    precursor <- suppressWarnings(as.numeric(precursor_mz))
+    eid_mass <- function(carbon = 0, hydrogen = 0, nitrogen = 0, oxygen = 0) {
+      carbon * 12 + hydrogen * 1.00782503223 + nitrogen * 14.00307400443 + oxygen * 15.99491461957
+    }
+    eid_proton <- 1.007276466621
+    eid_electron <- 0.00054858026
+    eid_h2o <- eid_mass(hydrogen = 2, oxygen = 1)
+    neutral_mass <- switch(adduct,
+      "[M+H]+" = if (collision_type == "OAD") precursor - .oad_sg_proton else precursor - eid_proton,
+      "[M+Na]+" = if (collision_type == "OAD") precursor - .oad_sg_na else precursor - 22.989218,
+      "[M+NH4]+" = if (collision_type == "OAD") precursor - .oad_sg_nh4 else precursor - eid_mass(hydrogen = 3, nitrogen = 1) - eid_proton,
+      "[M+H-H2O]+" = if (collision_type == "OAD") precursor - .oad_sg_proton + .oad_sg_water else precursor - eid_proton + eid_h2o,
+      "[M-H2O+H]+" = if (collision_type == "OAD") precursor - .oad_sg_proton + .oad_sg_water else precursor - eid_proton + eid_h2o,
+      "[M-H]-" = if (collision_type == "OAD") precursor + .oad_sg_proton else precursor + eid_mass(hydrogen = 1) - eid_electron,
+      "[M+HCOO]-" = if (collision_type == "OAD") precursor - .oad_sg_ion_mz(0, adduct) else precursor - eid_mass(carbon = 1, hydrogen = 1, oxygen = 2) + eid_electron,
+      "[M+CH3COO]-" = if (collision_type == "OAD") precursor - .oad_sg_ion_mz(0, adduct) else precursor - eid_mass(carbon = 2, hydrogen = 3, oxygen = 2) + eid_electron,
+      "[M+HCO3]-" = if (collision_type == "OAD") precursor - .oad_sg_ion_mz(0, adduct) else NA_real_,
+      NA_real_
+    )
+  }
+  list(adduct = adduct, mass = neutral_mass)
+}
+
+.lipid_eid_hydroxyl_ladder_losses <- function(class, chains, chain_index, adduct, name) {
+  if (class == "SHexCer") {
+    if (!adduct %in% c("[M+H]+", "[M+Na]+") ||
+        nrow(chains) != 2L || chain_index != 2L ||
+        chains$type[1L] != "sphingo" || chains$type[2L] != "acyl" ||
+        chains$oxidation[1L] != 2L || !grepl("/", name, fixed = TRUE)) return(NULL)
+    return(.eid_sg_mass(0, 0, 0, 3, 0, 1) +
+             if (adduct == "[M+H]+") .eid_sg_h2o else 0)
+  }
+  if (class == "Cer_NP") {
+    if (!adduct %in% c("[M+H]+", "[M+H-H2O]+", "[M-H2O+H]+") ||
+        nrow(chains) != 2L || chain_index != 1L ||
+        chains$type[1L] != "sphingo" || chains$type[2L] != "acyl" ||
+        chains$oxidation[2L] != 0L || !grepl("/", name, fixed = TRUE)) return(NULL)
+    return(0)
+  }
+  protonated <- c("PC", "PE", "PS", "EtherPC", "EtherPE", "LPC", "LPE", "LPS")
+  proton_or_ammonium <- c("PG", "PI", "PA", "DG", "TG", "LPG", "LPI")
+  if ((class %in% protonated && adduct != "[M+H]+") ||
+      (class %in% proton_or_ammonium && !adduct %in% c("[M+H]+", "[M+NH4]+")) ||
+      !class %in% c(protonated, proton_or_ammonium)) return(NULL)
+  expected_chains <- if (class == "TG") 3L else 2L
+  if (nrow(chains) != expected_chains) return(NULL)
+  if (class %in% c("EtherPC", "EtherPE")) {
+    if (sum(chains$type == "alkyl") != 1L || sum(chains$type == "acyl") != 1L) return(NULL)
+  } else if (any(chains$type != "acyl")) {
+    return(NULL)
+  }
+  if (class %in% c("LPC", "LPE", "LPG", "LPI", "LPS") &&
+      chains$carbon[3L - chain_index] != 0L) return(NULL)
+  if (class %in% c("DG", "TG") && grepl(";", name, fixed = TRUE)) return(NULL)
+
+  adduct_shift <- .eid_sg_ion_mz(0, adduct) - .eid_sg_proton
+  switch(class,
+    PC = 0, PE = c(0, .eid_sg_header$PE), PS = .eid_sg_header$PS,
+    PG = .eid_sg_header$PG + adduct_shift,
+    PI = .eid_sg_header$PI + adduct_shift,
+    PA = .eid_sg_header$PA_H3PO4 + adduct_shift,
+    EtherPC = 0, EtherPE = 0,
+    LPC = 0, LPE = 0, LPS = 0,
+    LPG = if (adduct == "[M+NH4]+") .eid_sg_ion_mz(0, adduct) + .eid_sg_h2o else .eid_sg_h2o,
+    LPI = adduct_shift + .eid_sg_h2o,
+    DG = adduct_shift + .eid_sg_h2o,
+    TG = vapply(setdiff(seq_len(nrow(chains)), chain_index), function(i) {
+      .eid_sg_typed_chain_mass(chains[i, , drop = FALSE]) + .eid_sg_o + adduct_shift
+    }, numeric(1L))
+  )
+}
+
+.lipid_filter_eid_hydroxyls <- function(candidates, scan, parameter, top_k, precursor_mz, ion_mode) {
+  keep <- rep(TRUE, nrow(candidates))
+  stats <- list(CandidatesBefore = nrow(candidates), CandidatesFiltered = 0L,
+                GroupsEvaluated = 0L, GroupsWithEvidence = 0L,
+                GroupsWithoutEvidenceCapped = 0L, GroupsWithTiesCapped = 0L)
+  if (!identical(ion_mode, "Positive")) return(list(keep = keep, stats = stats))
+  names <- candidates$GeneratedDoubleBondHypothesis
+  adduct <- candidates$Adduct
+  candidate_class <- sub("[[:space:]].*$", "", names)
+  classes <- c("PC", "PE", "PS", "PG", "PI", "PA", "EtherPC", "EtherPE",
+               "LPC", "LPE", "LPG", "LPI", "LPS", "DG", "TG", "Cer_NP", "SHexCer")
+  eligible <- which(!is.na(names) & candidate_class %in% classes &
+                    !is.na(adduct) & adduct %in%
+                      c("[M+H]+", "[M+NH4]+", "[M+Na]+", "[M+H-H2O]+", "[M-H2O+H]+"))
+  if (!length(eligible)) return(list(keep = keep, stats = stats))
+
+  peaks <- scan$Spectrum
+  mz <- vapply(peaks, function(peak) as.numeric(peak$Mass), numeric(1L))
+  intensity <- vapply(peaks, function(peak) as.numeric(peak$Intensity), numeric(1L))
+  if (any(!is.finite(mz)) || any(!is.finite(intensity)) || any(intensity < 0)) {
+    stop("Experimental hydroxyl filtering requires finite peak masses and non-negative finite intensities.",
+         call. = FALSE)
+  }
+  mz <- sort(mz[intensity > 0])
+
+  oh_pattern <- "\\((?:[0-9]+OH,?)+\\)"
+  matches <- gregexpr(oh_pattern, names[eligible], perl = TRUE)
+  oh_labels <- regmatches(names[eligible], matches)
+  single <- lengths(oh_labels) == 1L
+  eligible <- eligible[single]
+  oh_labels <- oh_labels[single]
+  if (!length(eligible)) return(list(keep = keep, stats = stats))
+
+  base_names <- gsub(oh_pattern, "(OH)", names[eligible], perl = TRUE)
+  keys <- paste(match(base_names, unique(base_names)),
+                match(candidates$Table[eligible], unique(candidates$Table[eligible])),
+                match(candidates$ID[eligible], unique(candidates$ID[eligible])),
+                match(candidates$ExactMass[eligible], unique(candidates$ExactMass[eligible])),
+                match(candidates$MolecularWeight[eligible], unique(candidates$MolecularWeight[eligible])),
+                match(candidates$PrecursorMZ[eligible], unique(candidates$PrecursorMZ[eligible])),
+                match(adduct[eligible], unique(adduct[eligible])),
+                sep = ":")
+  groups <- split(seq_along(eligible), keys)
+  for (group in groups) {
+    if (length(group) <= top_k) next
+    indices <- eligible[group]
+    chains <- .eid_sg_parse_chains(list(Name = names[indices[1L]]))
+    class <- .eid_sg_class(names[indices[1L]])
+    if (!nrow(chains)) next
+    if (class == "SHexCer") {
+      if (nrow(chains) != 2L || chains$oxidation[2L] == 0L) next
+      chain_index <- 2L
+    } else {
+      if (sum(chains$oxidation > 0L) != 1L) next
+      chain_index <- which(chains$oxidation > 0L)
+    }
+    losses <- .lipid_eid_hydroxyl_ladder_losses(class, chains, chain_index,
+                                                adduct[indices[1L]], names[indices[1L]])
+    if (is.null(losses)) next
+    chain <- chains[chain_index, , drop = FALSE]
+    carbon <- chain$carbon
+    bonds <- unlist(chain$positions, use.names = FALSE)
+    if (carbon <= 1L || length(bonds) != chain$double_bond ||
+        anyNA(bonds) || any(bonds < 1L | bonds >= carbon) || anyDuplicated(bonds)) next
+    hydroxyls <- lapply(oh_labels[group], function(label) {
+      as.integer(sub("OH$", "", strsplit(substr(label, 2L, nchar(label) - 1L), ",", fixed = TRUE)[[1L]]))
+    })
+    sphingo <- identical(as.character(chain$type), "sphingo")
+    if (any(vapply(hydroxyls, function(positions) {
+      length(positions) != chain$oxidation || anyNA(positions) ||
+        any(positions < (if (sphingo) 1L else 2L) | positions > carbon) ||
+        anyDuplicated(positions) > 0L
+    }, logical(1L)))) next
+    input <- .lipid_collision_reference_inputs(candidates[indices[1L], , drop = FALSE],
+                                                precursor_mz, "EID", ion_mode)
+    if (!is.finite(input$mass)) next
+    reference_mz <- .eid_sg_ion_mz(input$mass, input$adduct)
+    if (sphingo && carbon <= 3L) next
+    cleavage <- seq.int(carbon, if (sphingo) 4L else 2L)
+    n_steps <- length(cleavage)
+    db_hydrogens <- vapply(cleavage, function(c) sum(bonds >= c) + sum(bonds + 1L >= c), integer(1L))
+    if (sphingo) db_hydrogens <- db_hydrogens + sum(bonds < 3L) + sum(bonds + 1L < 3L)
+    base <- reference_mz -
+      seq_len(n_steps) * .eid_sg_ch2 - .eid_sg_h +
+      if (sphingo) .eid_sg_o else 0
+    base <- base + db_hydrogens * .eid_sg_h
+    state_scores <- matrix(FALSE, nrow = n_steps, ncol = chain$oxidation + 1L)
+    for (loss in if (length(mz)) losses else numeric()) {
+      for (o in 0:chain$oxidation) {
+        for (shift in c(-.eid_sg_h, 0, .eid_sg_h)) {
+          target <- base - loss - o * .eid_sg_o + shift
+          index <- findInterval(target, mz)
+          left <- abs(target - mz[pmax(index, 1L)])
+          right <- abs(target - mz[pmin(index + 1L, length(mz))])
+          left[index == 0L] <- Inf
+          right[index == length(mz)] <- Inf
+          state_scores[, o + 1L] <- state_scores[, o + 1L] |
+            (target >= parameter$MassRangeBegin & target <= parameter$MassRangeEnd &
+               pmin(left, right) < parameter$Ms2Tolerance)
+        }
+      }
+    }
+    states <- vapply(hydroxyls, function(positions) {
+      as.integer(rowSums(outer(cleavage, positions, `<=`)) +
+                   if (sphingo) sum(positions < 3L) else 0L)
+    }, integer(n_steps))
+    matched <- matrix(state_scores[cbind(rep(seq_len(n_steps), length(group)),
+                                        as.vector(states) + 1L)], nrow = n_steps)
+    informative <- rowSums(matched) > 0L & rowSums(matched) < ncol(matched)
+    stats$GroupsEvaluated <- stats$GroupsEvaluated + 1L
+    scores <- colSums(matched[informative, , drop = FALSE])
+    if (sum(informative) >= 2L && max(scores) >= 2L) {
+      stats$GroupsWithEvidence <- stats$GroupsWithEvidence + 1L
+    } else {
+      stats$GroupsWithoutEvidenceCapped <- stats$GroupsWithoutEvidenceCapped + 1L
+    }
+    ranked <- order(-scores, seq_along(scores))
+    if (scores[ranked[top_k]] == scores[ranked[top_k + 1L]]) {
+      stats$GroupsWithTiesCapped <- stats$GroupsWithTiesCapped + 1L
+    }
+    keep[indices[ranked[-seq_len(top_k)]]] <- FALSE
+  }
+  stats$CandidatesFiltered <- sum(!keep)
+  list(keep = keep, stats = stats)
+}
+
 #' PerformLipidsAnalysis
 #'
 #' Perform lipidomics database searching after MS2 consensus generation.
@@ -49,38 +262,199 @@ PerformLipidIDMapping <- function(
 #' @param max_candidates Integer, max candidates fetched per feature across all tables.
 #' @param max_per_table Integer, max candidates fetched from each table.
 #' @param top_n Integer, number of top-scoring hits kept for each feature.
+#'   For generated OAD/EID candidates, all hits tied at the cutoff are retained.
 #' @param parameter Optional search parameter list used by \code{calculate_score}.
 #'   When omitted, \code{new_ms_ref_search_parameter()} is used. To select the
 #'   collision-energy spectrum model for generated lipid candidates, set its
 #'   \code{CollisionType} field to \code{"OAD"}, \code{"EID"}, or \code{"EIEIO"}; for example,
 #'   \code{parameter <- new_ms_ref_search_parameter(); parameter$CollisionType <- "EID"}.
 #'   The collision type is used for real-time spectrum generation only when
-#'   \code{source_type = "GeneratedLipid"}.
+#'   \code{source_type = "GeneratedLipid"}. For generated EID/OAD references,
+#'   \code{candidate_selection} is \code{"all"} by default; set
+#'   \code{parameter$candidate_selection <- "top_match"} to expand only the
+#'   highest-scoring non-generated reference match.
+#'   The database-fragment prefilter is enabled for generated EID/OAD searches;
+#'   set \code{parameter$database_fragment_prefilter <- FALSE} to disable it.
+#'   For generated EID references, \code{parameter$hydroxyl_position_mode}
+#'   defaults to \code{"curated"}; set it to \code{"all"} to enumerate all
+#'   available hydroxyl positions as before.
+#'   \code{parameter$lipid_bond_rules} selects the acyl and sphingoid
+#'   double-bond rules and the EID hydroxyl candidate dictionary.
+#'   The choices are \code{"mammalian"} (default) and \code{"plant"}.
+#'   Plant rules propose 16:1(3E) for phosphatidylglycerol at sn-2 when
+#'   chain order is available. Sphingoid rules include delta-8 in plant mode
+#'   and delta-14 in mammalian mode. Explicit double-bond positions are retained.
+#'   Set \code{parameter$hydroxyl_prefilter <- TRUE} to enable the experimental
+#'   hydroxyl prefilter, and optionally set \code{parameter$hydroxyl_prefilter_top_k}
+#'   to a positive integer (default 10).
 #' @param source_type Character source tag passed to \code{calculate_score}.
 #'   Use \code{"GeneratedLipid"} together with \code{parameter$CollisionType}
 #'   set to \code{"OAD"}, \code{"EID"}, or \code{"EIEIO"} to select the corresponding
 #'   reference spectrum during analysis; other source types keep the database
 #'   spectrum unchanged.
 #' @param use_isotopes Logical, whether to extract scan isotope envelope around precursor and fetch reference isotope patterns (default FALSE).
+#' @param ncore Positive integer number of workers for candidate scoring (default 1).
+#'   Multiple workers score candidates within each feature; candidate expansion
+#'   and database searching remain serial. Workers require additional memory.
 #'
 #' @return Updated \code{mSet} object with:
 #' \itemize{
 #'   \item \code{mSet@MSnResults$LipidMatchRes}: per-feature ranked scoring results.
+#'   With \code{parameter$candidate_selection} set to \code{"top_match"} for generated EID/OAD,
+#'   \code{SeedStatus} records whether a reference match was found, and
+#'   \code{SeedScore} and \code{SeedCandidate} preserve the selected database
+#'   annotation when present. \code{CandidateCount} remains the original
+#'   number of precursor-matched records.
+#'   When the experimental hydroxyl prefilter is applied, \code{HydroxylPrefilter}
+#'   reports the number of candidates before filtering, candidates removed,
+#'   groups evaluated, groups with sufficient evidence, groups capped without
+#'   sufficient evidence and groups whose ties were split.
+#'   \code{DatabaseFragmentPrefilter} reports the number of candidates before
+#'   and removed by the database-fragment test when enabled. Counts are
+#'   expanded hypotheses after any hydroxyl prefilter, not original records.
 #'   \item \code{mSet@MSnResults$LipidTopHits}: summary table of the top-\code{top_n} hits per feature.
 #'   Its \code{ReferenceDoubleBondAnnotation} column contains the reference
 #'   candidate's lipid name when it explicitly specifies double-bond positions
 #'   for EID or OAD; otherwise it is \code{NA}. These are reference annotations,
 #'   not positions independently localized or confirmed by the scoring workflow.
+#'   \code{GeneratedDoubleBondHypothesis} contains the predicted candidate name
+#'   when an OAD/EID positional hypothesis was generated, and \code{NA} otherwise.
+#'   A hypothesis is not a confirmed double-bond assignment. \code{InChIKey} and
+#'   \code{LibraryID} identify the original database record, not necessarily
+#'   the generated isomer.
 #' }
 #' @details
 #' To use OAD-generated references:
 #' \preformatted{
 #' parameter <- new_ms_ref_search_parameter()
 #' parameter$CollisionType <- "OAD"
+#' parameter$lipid_bond_rules <- "plant" # optional; default is "mammalian"
+#' parameter$candidate_selection <- "top_match" # optional; default is "all"
 #' mSet <- PerformLipidsAnalysis(mSet, parameter = parameter,
 #'                               source_type = "GeneratedLipid")
 #' }
 #' Replace \code{"OAD"} with \code{"EID"} to use EID-generated references.
+#' For supported unoxidized acyl lipids, including cardiolipin and cholesterol
+#' esters and ether PC/PE lipids (plus selected isotope-labelled lipids for OAD), positional candidates
+#' are expanded from all precursor-matched database records, including sum
+#' compositions, before generating and scoring their reference spectra. Set
+#' \code{parameter$candidate_selection <- "top_match"} to expand only the best
+#' non-generated reference match instead.
+#' Seed selection uses OptiLCMS non-generated scoring and its match thresholds;
+#' this is not guaranteed to reproduce MSDIAL's seed scoring. If no reference
+#' match is found, no generated hypotheses are scored and suggested database
+#' annotations, if any, are returned instead. If no generated spectrum can be
+#' scored, the original seed is returned. Ties between seed scores are resolved
+#' by the original candidate order. OAD
+#' uses a minimum chain length of 12 for sum-composition decomposition; EID
+#' uses 8. OAD molecular-species chains are ordered by double-bond count
+#' and carbon count, as in MSDIAL. Expansion may be computationally expensive.
+#' Before final scoring, the database-fragment prefilter requires at least two
+#' experimental peaks within strictly less than 0.01 Da of a database peak.
+#' It uses all peaks, including precursor peaks, without intensity filtering;
+#' multiple experimental peaks may match the same database peak. Empty
+#' database spectra fail the test. This is a potentially lossy filter: database
+#' spectra may differ from generated EID/OAD spectra, so valid candidates may be
+#' discarded. The workflow warns when candidates are removed. It runs after
+#' seed selection and hypothesis expansion, so it does not reduce their cost.
+#' In \code{"curated"} mode, EID uses a dictionary keyed by chain type, carbon
+#' count, product double-bond positions and oxygen count. It includes
+#' documented structures such as selected free oxylipins and phytosphingosine,
+#' additional position hypotheses, and combinations generated by rules for
+#' very-long-chain fatty acids. These are positional candidates for spectral
+#' matching. Evidence for a free fatty acid applies to that structure, and
+#' occurrence in an esterified lipid, tissue, or species requires its own
+#' evidence. Matching entries can supply missing double-bond positions for
+#' oxidized chains. If no entry matches, the oxygen annotation stays unresolved
+#' and the workflow warns. Explicit hydroxyl positions are preserved.
+#' OAD uses the selected double-bond rules.
+#' The separate \code{BuildLipidSpectraDatabase()} builder still uses exhaustive
+#' EID hydroxyl enumeration.
+#' The optional hydroxyl prefilter is unvalidated and may discard correct
+#' structures or the best full-scoring result. It applies only to generated EID
+#' PC, PE, PS, PG, PI, PA, ether PC/PE, LPC, LPE, LPG, LPI, LPS, DG, TG
+#' and Cer_NP candidates with one explicitly hydroxylated chain and resolved
+#' double bonds. SHexCer is also eligible when the sphingoid chain has the
+#' standard \code{;O2} notation and its acyl chain is explicitly hydroxylated.
+#' PC, PE, PS, ether PC/PE, LPC, LPE and LPS require \code{[M+H]+}; the other
+#' supported glycerolipid classes also allow \code{[M+NH4]+}. Cer_NP accepts
+#' \code{[M+H]+} and \code{[M+H-H2O]+}; SHexCer accepts \code{[M+H]+} and
+#' \code{[M+Na]+}. The filter uses the generator's
+#' class- and adduct-specific ladder neutral losses. Within each database
+#' record, adduct, chain order and double-bond pattern, it ranks hydroxyl
+#' placements by the number of
+#' position-discriminating EID ladder cleavages with a matching observed peak.
+#' It retains at most \code{parameter$hydroxyl_prefilter_top_k} placements per
+#' eligible group, breaking ties by input order. This cap also applies when
+#' fewer than two discriminating cleavages support a placement, including when
+#' no peaks match. In those cases the selection may be arbitrary and is not
+#' evidence of localization. A warning reports groups capped with insufficient
+#' evidence or split ties. This count-based ranking differs from intensity-based
+#' dynamic programming. Other candidates, including OAD
+#' candidates and other structures with multiple oxidized chains, remain unchanged.
+#' The filter runs after hypothesis expansion, so it does not reduce expansion memory.
+#' Duplicate generated hypotheses with the same neutral mass and adduct are
+#' scored once, using the first database record; other records' identifiers and
+#' metadata are not retained for that hypothesis. Candidates without generated
+#' hypotheses remain separate.
+#' Existing E/Z labels are retained when other double-bond positions are
+#' generated; MSDIAL's omega-series enumeration can discard these labels.
+#' OAD also expands position-level ether LPC/LPE with one empty \code{0:0}
+#' chain, using MSDIAL's default ether-lyso spectrum generator.
+#' EID single-chain LPC, LPE, LPG, LPI and LPS candidates are expanded into
+#' both sn arrangements, such as \code{LPC 18:2(9,12)/0:0} and
+#' \code{LPC 0:0/18:2(9,12)}.
+#' EID PC, PE, PS, LPC, LPE and LPS spectra require \code{[M+H]+}; EID DG, TG,
+#' PA, PG, PI, LPG and LPI spectra require \code{[M+H]+} or \code{[M+NH4]+};
+#' hypotheses with unsupported adducts are not scored.
+#' OAD and EID also expand position-level sphingomyelin and Cer/Cer_NS/Cer_NDS
+#' ceramides with a sphingoid chain expressed as \code{;O2} or
+#' \code{(1OH,3OH)} and an unoxidized acyl chain. EID also expands SM and
+#' ceramide sum compositions with \code{;O2} and requires \code{[M+H]+} or
+#' \code{[M+Na]+} for SM. OAD expands SM and ceramide sums with \code{;O2}, using
+#' corrected oxidation distribution rather than the inspected MSDIAL sum-chain
+#' behavior. SM and ceramide OAD fragments localize the acyl chain, not the sphingoid chain.
+#' OAD also expands \code{SM_d9} and \code{Cer_NS_d7} with the same chain rules.
+#' EID and OAD expand Cer_AS/Cer_ADS and Cer_BS/Cer_BDS with respectively
+#' \code{(2OH)} or \code{(3OH)} on the acyl chain, including \code{;O3} sum
+#' compositions. EID also supports the corresponding position-level \code{Cer}
+#' names, and accepts \code{[M+H]+} or \code{[M+H-H2O]+} but not \code{[M+Na]+}.
+#' OAD uses an experimental extension of the ordinary ceramide generator for
+#' these classes; it has not been validated by MSDIAL.
+#' EID and OAD expand Cer_NP, Cer_AP and Cer_ABP with a saturated sphingoid chain
+#' containing three hydroxyls, and their \code{;O3}, \code{;O4} and \code{;O5}
+#' sum compositions, respectively. Cer_AP and Cer_ABP require \code{(2OH)} and
+#' \code{(2OH,3OH)} on the acyl chain. EID uses MSDIAL's non-EID phytoceramide
+#' generator; Cer_ABP is not registered in MSDIAL's EID facade. OAD uses an
+#' experimental extension of MSDIAL's ordinary ceramide generator, not an
+#' MSDIAL-validated phytoceramide model; the workflow warns when it is used.
+#' OAD leaves unspecified sphingoid hydroxyl positions unresolved.
+#' EID also expands HexCer_NS and HexCer_NDS with a \code{;O2} sphingoid chain
+#' and unoxidized acyl chain, including \code{;O2} sums, using MSDIAL's non-EID
+#' HexCer generator. Only its \code{[M+Na]+} spectra include double-bond ladders.
+#' HexCer_NDS is not registered in MSDIAL's EID facade. The workflow warns
+#' when experimental EID or OAD class extensions are used; generated spectra
+#' expose \code{ExperimentalEID} or \code{ExperimentalOAD} markers.
+#' EID expands SHexCer \code{;O2} sphingoid structures with an unoxidized or
+#' hydroxylated acyl chain. Its class and chain peaks follow MSDIAL's default
+#' SHexCer generator. The positional ladders are an experimental extension of
+#' the commented-out ladder calls in that generator, not an MSDIAL-validated
+#' model, and may give incorrect rankings. OAD SHexCer is not supported.
+#' For single-chain oxidized LPC/LPE/LPG/LPI/LPS and chain-resolved oxidized PC/PE/PG/PI/PS/PA/DG/TG, OAD
+#' preserves unspecified oxidation positions, while EID enumerates hydroxyl
+#' positions and, for molecular-species inputs, both sn arrangements.
+#' EID also scores the original position-level reference when its double bonds
+#' are resolved but its hydroxyl positions are not, as in MSDIAL.
+#' OAD also expands oxidized LPA; EID does not. Oxidized ether PC/PE and
+#' oxidized PC/PE/PG/PI/PS/PA/DG/TG sum compositions are also expanded
+#' with these oxidation rules. Oxidation is distributed between chains, correcting
+#' the inspected MSDIAL sum-chain behavior. As in
+#' MSDIAL, position-level PE/PG/PI/PS/PA/DG/TG and LPC/LPE/LPG/LPI/LPS/LPA OAD spectra have
+#' no double-bond fragments.
+#' Other ether, sphingoid, oxidized and unsupported structures are not expanded;
+#' a warning is issued and their existing reference-scoring behavior is retained.
+#' The current spectrum generators and scoring are not fully equivalent to
+#' MSDIAL and the hypotheses must not be interpreted as confirmed positions.
 #' EIEIO and EID use distinct scoring paths. EIEIO uses the translated
 #' EIEIO diagnostic-fragment scorer; EID uses the EID scorer. Set
 #' \code{parameter$CollisionType} to \code{"EIEIO"} for EIEIO scoring.
@@ -94,8 +468,15 @@ PerformLipidsAnalysis <- function(
   top_n = 5L,
   parameter = NULL,
   source_type = "MspDB",
-  use_isotopes = FALSE) {
+  use_isotopes = FALSE,
+  ncore = 1L) {
 
+  if (!is.numeric(ncore) || is.complex(ncore) || length(ncore) != 1L || is.na(ncore) ||
+      !is.finite(ncore) || ncore < 1 || ncore != floor(ncore) ||
+      ncore > .Machine$integer.max) {
+    stop("ncore must be a positive finite integer.", call. = FALSE)
+  }
+  ncore <- as.integer(ncore)
   if (is.null(mSet)) {
     stop("mSet is required. Please run PerformSpectrumConsenus() first.")
   }
@@ -129,6 +510,60 @@ PerformLipidsAnalysis <- function(
 
   if (is.null(parameter)) {
     parameter <- new_ms_ref_search_parameter()
+  }
+  candidate_selection <- parameter$candidate_selection
+  if (is.null(candidate_selection)) candidate_selection <- "all"
+  if (!is.character(candidate_selection) || length(candidate_selection) != 1L ||
+      is.na(candidate_selection) || !candidate_selection %in% c("top_match", "all")) {
+    stop('parameter$candidate_selection must be "top_match" or "all".', call. = FALSE)
+  }
+  database_fragment_prefilter <- parameter[["database_fragment_prefilter", exact = TRUE]]
+  if (is.null(database_fragment_prefilter)) database_fragment_prefilter <- TRUE
+  if (!is.logical(database_fragment_prefilter) || length(database_fragment_prefilter) != 1L ||
+      is.na(database_fragment_prefilter)) {
+    stop("parameter$database_fragment_prefilter must be TRUE or FALSE.", call. = FALSE)
+  }
+  hydroxyl_position_mode <- parameter[["hydroxyl_position_mode", exact = TRUE]]
+  if (is.null(hydroxyl_position_mode)) hydroxyl_position_mode <- "curated"
+  if (!is.character(hydroxyl_position_mode) || length(hydroxyl_position_mode) != 1L ||
+      is.na(hydroxyl_position_mode) || !hydroxyl_position_mode %in% c("curated", "all")) {
+    stop('parameter$hydroxyl_position_mode must be "curated" or "all".', call. = FALSE)
+  }
+  lipid_bond_rules <- parameter[["lipid_bond_rules", exact = TRUE]]
+  if (is.null(lipid_bond_rules)) lipid_bond_rules <- "mammalian"
+  if (!is.character(lipid_bond_rules) || length(lipid_bond_rules) != 1L ||
+      is.na(lipid_bond_rules) || !lipid_bond_rules %in% c("mammalian", "plant")) {
+    stop('parameter$lipid_bond_rules must be "mammalian" or "plant".', call. = FALSE)
+  }
+  old_bond_rules <- options(OptiLCMS.lipid_bond_rules = lipid_bond_rules)
+  on.exit(options(old_bond_rules), add = TRUE)
+  hydroxyl_prefilter <- parameter[["hydroxyl_prefilter", exact = TRUE]]
+  if (is.null(hydroxyl_prefilter)) hydroxyl_prefilter <- FALSE
+  if (!is.logical(hydroxyl_prefilter) || length(hydroxyl_prefilter) != 1L ||
+      is.na(hydroxyl_prefilter)) {
+    stop("parameter$hydroxyl_prefilter must be TRUE or FALSE.", call. = FALSE)
+  }
+  hydroxyl_top_k <- parameter[["hydroxyl_prefilter_top_k", exact = TRUE]]
+  if (is.null(hydroxyl_top_k)) hydroxyl_top_k <- 10L
+  if (hydroxyl_prefilter &&
+      (!is.numeric(hydroxyl_top_k) || is.complex(hydroxyl_top_k) ||
+       length(hydroxyl_top_k) != 1L || is.na(hydroxyl_top_k) ||
+       !is.finite(hydroxyl_top_k) || hydroxyl_top_k < 1 ||
+       hydroxyl_top_k != floor(hydroxyl_top_k) || hydroxyl_top_k > .Machine$integer.max)) {
+    stop("parameter$hydroxyl_prefilter_top_k must be a positive integer.", call. = FALSE)
+  }
+  if (hydroxyl_prefilter && identical(source_type, "GeneratedLipid") &&
+      identical(parameter$CollisionType, "EID")) {
+    for (field in c("Ms2Tolerance", "MassRangeBegin", "MassRangeEnd")) {
+      value <- parameter[[field]]
+      if (!is.numeric(value) || is.complex(value) || length(value) != 1L ||
+          is.na(value) || !is.finite(value)) {
+        stop("parameter$", field, " must be a finite numeric value for hydroxyl filtering.", call. = FALSE)
+      }
+    }
+    if (parameter$Ms2Tolerance <= 0 || parameter$MassRangeBegin > parameter$MassRangeEnd) {
+      stop("Hydroxyl filtering requires a positive Ms2Tolerance and a valid mass range.", call. = FALSE)
+    }
   }
 
   .reference_double_bond_annotation <- function(names) {
@@ -208,6 +643,9 @@ PerformLipidsAnalysis <- function(
         peak <- list(Mass = as.numeric(spec_mtx$Mass[i]), Intensity = as.numeric(spec_mtx$Intensity[i]))
         if ("Comment" %in% names(spec_mtx)) peak$Comment <- as.character(spec_mtx$Comment[i])
         if ("SpectrumComment" %in% names(spec_mtx)) peak$SpectrumComment <- as.character(spec_mtx$SpectrumComment[i])
+        if ("IsAbsolutelyRequiredFragmentForAnnotation" %in% names(spec_mtx)) {
+          peak$IsAbsolutelyRequiredFragmentForAnnotation <- as.logical(spec_mtx$IsAbsolutelyRequiredFragmentForAnnotation[i])
+        }
         peak
       }))
     }
@@ -218,7 +656,16 @@ PerformLipidsAnalysis <- function(
     })
   }
 
+  .collision_reference_inputs <- function(candidate, precursor_mz) {
+    .lipid_collision_reference_inputs(candidate, precursor_mz,
+                                      as.character(parameter$CollisionType), ion_mode)
+  }
+
   .generate_realtime_collision_reference <- function(reference, candidate) {
+    hypothesis <- if ("GeneratedDoubleBondHypothesis" %in% names(candidate)) {
+      candidate$GeneratedDoubleBondHypothesis[[1L]]
+    } else NA_character_
+    required <- !is.na(hypothesis)
     collision_type <- as.character(parameter$CollisionType)
     if (!identical(source_type, "GeneratedLipid") ||
         !collision_type %in% c("EIEIO", "OAD", "EID")) {
@@ -232,49 +679,33 @@ PerformLipidsAnalysis <- function(
       can_generate_name <- if (collision_type == "OAD") "can_generate_oad_lipid_spectrum" else "can_generate_eid_lipid_spectrum"
     }
     if (!exists(generator_name, mode = "function", inherits = TRUE) ||
-        (!is.null(can_generate_name) && !exists(can_generate_name, mode = "function", inherits = TRUE))) return(reference)
+        (!is.null(can_generate_name) && !exists(can_generate_name, mode = "function", inherits = TRUE))) {
+      if (required) stop("Spectrum generator is unavailable for ", hypothesis)
+      return(reference)
+    }
 
-    lipid_name <- if (!is.null(candidate$AbbreName) &&
-                      nzchar(as.character(candidate$AbbreName))) {
+    lipid_name <- if (required) {
+      hypothesis
+    } else if (!is.null(candidate$AbbreName) &&
+               !is.na(candidate$AbbreName[[1L]]) &&
+               nzchar(as.character(candidate$AbbreName[[1L]]))) {
       as.character(candidate$AbbreName)
     } else {
       as.character(reference$Name)
     }
-    adduct <- if (!is.null(candidate$Adduct) &&
-                  nzchar(as.character(candidate$Adduct))) {
-      as.character(candidate$Adduct)
-    } else if (grepl("-$", ion_mode)) {
-      "[M-H]-"
-    } else {
-      "[M+H]+"
+    if (expand_isomers && !required &&
+        (is.na(lipid_name) || !nzchar(lipid_name) ||
+         (exists(lipid_name, envir = isomer_cache, inherits = FALSE) &&
+          is.null(get(lipid_name, envir = isomer_cache, inherits = FALSE))))) {
+      return(reference)
     }
-
-    neutral_mass <- suppressWarnings(as.numeric(candidate$ExactMass))
+    inputs <- .collision_reference_inputs(candidate, reference$PrecursorMz)
+    adduct <- inputs$adduct
+    neutral_mass <- inputs$mass
     if (!is.finite(neutral_mass)) {
-      neutral_mass <- suppressWarnings(as.numeric(candidate$MolecularWeight))
+      if (required) stop("Cannot determine neutral mass for ", hypothesis)
+      return(reference)
     }
-    if (!is.finite(neutral_mass)) {
-      precursor <- suppressWarnings(as.numeric(reference$PrecursorMz))
-      eid_mass <- function(carbon = 0, hydrogen = 0, nitrogen = 0, oxygen = 0) {
-        carbon * 12 + hydrogen * 1.00782503223 + nitrogen * 14.00307400443 + oxygen * 15.99491461957
-      }
-      eid_proton <- 1.007276466621
-      eid_electron <- 0.00054858026
-      eid_h2o <- eid_mass(hydrogen = 2, oxygen = 1)
-      neutral_mass <- switch(adduct,
-        "[M+H]+" = if (collision_type == "OAD") precursor - .oad_sg_proton else precursor - eid_proton,
-        "[M+Na]+" = if (collision_type == "OAD") precursor - .oad_sg_na else precursor - eid_mass(hydrogen = -1) - 22.989218,
-        "[M+NH4]+" = if (collision_type == "OAD") precursor - .oad_sg_nh4 else precursor - eid_mass(hydrogen = 3, nitrogen = 1) - eid_proton,
-        "[M+H-H2O]+" = if (collision_type == "OAD") precursor - .oad_sg_proton + .oad_sg_water else precursor - eid_proton + eid_h2o,
-        "[M-H2O+H]+" = if (collision_type == "OAD") precursor - .oad_sg_proton + .oad_sg_water else precursor - eid_proton + eid_h2o,
-        "[M-H]-" = if (collision_type == "OAD") precursor + .oad_sg_proton else precursor + eid_mass(hydrogen = 1) - eid_electron,
-        "[M+HCOO]-" = if (collision_type == "OAD") precursor - .oad_sg_formate + .oad_sg_proton else precursor - eid_mass(carbon = 1, hydrogen = 1, oxygen = 2) + eid_electron,
-        "[M+CH3COO]-" = if (collision_type == "OAD") precursor - .oad_sg_acetate + .oad_sg_proton else precursor - eid_mass(carbon = 2, hydrogen = 3, oxygen = 2) + eid_electron,
-        "[M+HCO3]-" = if (collision_type == "OAD") precursor - .oad_sg_bicarbonate + .oad_sg_proton else NA_real_,
-        NA_real_
-      )
-    }
-    if (!is.finite(neutral_mass)) return(reference)
 
     lipid <- list(
       Name = lipid_name,
@@ -296,19 +727,58 @@ PerformLipidsAnalysis <- function(
     generator <- get(generator_name, mode = "function", inherits = TRUE)
     if (!is.null(can_generate_name)) {
       can_generate <- get(can_generate_name, mode = "function", inherits = TRUE)
-      if (!isTRUE(can_generate(lipid, adduct))) return(reference)
+      if (!isTRUE(can_generate(lipid, adduct))) {
+        if (required) {
+          warning("Cannot generate a ", collision_type, " spectrum for ", hypothesis,
+                  " with adduct ", adduct, "; hypothesis was not scored.", call. = FALSE)
+          return(NULL)
+        }
+        return(reference)
+      }
     }
 
-    generated <- tryCatch(
-      generator(lipid, adduct),
-      error = function(e) NULL
-    )
+    # Database identifiers affect scoring metadata, not the generated EID/OAD spectrum.
+    cache_key <- if (collision_type %in% c("EID", "OAD") && candidate_count > 1L) {
+      paste(as.character(serialize(list(collision_type, lipid$Name, lipid$Mass, adduct), NULL, version = 2L)), collapse = "")
+    } else NULL
+    cache <- spectrum_cache
+    if (!is.null(cache_key) && exists(cache_key, envir = cache, inherits = FALSE)) {
+      generated <- get(cache_key, envir = cache, inherits = FALSE)
+    } else {
+      generation_warned <- FALSE
+      generated <- withCallingHandlers(
+        tryCatch(
+          generator(lipid, adduct),
+          error = function(e) {
+            if (required) stop("Spectrum generation failed for ", hypothesis, ": ", conditionMessage(e), call. = FALSE)
+            NULL
+          }
+        ),
+        warning = function(w) generation_warned <<- TRUE
+      )
+    }
     if (is.null(generated) || is.null(generated$Spectrum) ||
         nrow(generated$Spectrum) == 0L) {
+      if (required) {
+        warning("Spectrum generation produced no peaks for ", hypothesis,
+                "; hypothesis was not scored.", call. = FALSE)
+        return(NULL)
+      }
       return(reference)
     }
+    if (isTRUE(generated$ExperimentalOAD)) {
+      experimental_oad_classes <<- unique(c(experimental_oad_classes, generated$CompoundClass))
+    }
+    if (isTRUE(generated$ExperimentalEID)) {
+      experimental_eid_classes <<- unique(c(experimental_eid_classes, generated$CompoundClass))
+    }
 
-    reference$Spectrum <- .matrix_to_peak_list(generated$Spectrum[, c("Mass", "Intensity"), drop = FALSE])
+    if (!is.null(cache_key) && !exists(cache_key, envir = cache, inherits = FALSE) &&
+        !generation_warned && spectrum_cache_count < 2048L) {
+      assign(cache_key, generated, envir = cache)
+      spectrum_cache_count <<- spectrum_cache_count + 1L
+    }
+    reference$Spectrum <- .matrix_to_peak_list(generated$Spectrum)
     reference$PrecursorMz <- as.numeric(generated$PrecursorMz)
     reference$Name <- generated$Name
     reference$CompoundClass <- generated$CompoundClass
@@ -386,12 +856,37 @@ PerformLipidsAnalysis <- function(
 
   lipid_match_res <- vector("list", length(feature_ids))
   top_hit_rows <- vector("list", length(feature_ids))
+  expand_isomers <- identical(source_type, "GeneratedLipid") &&
+    !is.null(parameter$CollisionType) && parameter$CollisionType %in% c("EID", "OAD")
+  isomer_cache <- new.env(hash = TRUE, parent = emptyenv())
+  unsupported_isomers <- character()
+  unresolved_hydroxyl_count <- 0L
+  unresolved_hydroxyl_examples <- character()
+  experimental_oad_classes <- character()
+  experimental_eid_classes <- character()
+  features_without_seed <- integer()
+  features_without_generated_scores <- integer()
+  hydroxyl_filtered_total <- 0L
+  hydroxyl_weak_groups <- 0L
+  hydroxyl_tied_groups <- 0L
+  database_fragment_filtered_total <- 0L
+  scoring_backend <- NULL
+  scoring_workers <- 0L
+  on.exit(if (!is.null(scoring_backend)) BiocParallel::bpstop(scoring_backend), add = TRUE)
 
+  print_frq <- 50L
+  if(identical(source_type, "GeneratedLipid")) print_frq <- 1L
+  
   for (i in seq_along(feature_ids)) {
     
-    if (i %% 100L == 0L) {
-      message("PerformLipidsAnalysis processed ", i, " / ", length(feature_ids), " consensus spectra")
+    if(identical(source_type, "GeneratedLipid")){
+      cat("PerformLipidsAnalysis processed ", i, " / ", length(feature_ids), " consensus spectra ==> ")
+    } else {
+      if (i %% print_frq == 0L) {
+        message("PerformLipidsAnalysis processed ", i, " / ", length(feature_ids), " consensus spectra")
+      }
     }
+
     
     idx0 <- as.integer(feature_ids[[i]])
     spec_mtx <- consensus_specs[[i]][[1]]
@@ -468,6 +963,7 @@ PerformLipidsAnalysis <- function(
     }
 
     if (nrow(candidates) == 0) {
+      cat("\n")
       lipid_match_res[[i]] <- list(
         FeatureIndex = idx0,
         CandidateCount = 0L,
@@ -478,6 +974,8 @@ PerformLipidsAnalysis <- function(
       next
     }
 
+    candidate_count <- nrow(candidates)
+    candidates$GeneratedDoubleBondHypothesis <- NA_character_
     scan <- list(
       Spectrum = spec_list,
       PrecursorMz = precursor_mz,
@@ -498,67 +996,333 @@ PerformLipidsAnalysis <- function(
       scan_isotopes_arg <- list()
     }
 
-    scored <- vector("list", nrow(candidates))
-    reference_annotations <- rep(NA_character_, nrow(candidates))
-    for (j in seq_len(nrow(candidates))) {
-      ms2p_obj <- candidates$MS2Peaks[[j]]
-      if (is.matrix(ms2p_obj)) {
-        ref_mtx <- as.matrix(ms2p_obj)
-      } else {
-        ref_mtx <- .parse_ms2peaks_local(ms2p_obj)
-      }
-      ref_spec <- .matrix_to_peak_list(ref_mtx)
-
-      ref_prec <- as.numeric(candidates$PrecursorMZ[[j]])
-      if (!is.finite(ref_prec)) ref_prec <- precursor_mz
-
-      reference <- list(
-        Spectrum = ref_spec,
-        PrecursorMz = ref_prec,
-        Name = as.character(candidates$Name[[j]]),
-        ScanID = as.integer(candidates$ID[[j]]),
-        InChIKey = as.character(candidates$InChIKey[[j]]),
-        CompoundClass = as.character(candidates$CompoundClass[[j]]),
-        Comment = as.character(candidates$Comment[[j]]),
-        ChromXs_RT = as.numeric(candidates$RetentionTime[[j]]),
-        CollisionCrossSection = as.numeric(candidates$CollisionCrossSection[[j]])
-      )
-
-      reference <- .generate_realtime_collision_reference(reference, candidates[j, , drop = FALSE])
-      if (length(reference$Spectrum) == 0) {
-        scored[[j]] <- NULL
-        next
-      }
-
-      if (!is.null(parameter$CollisionType) &&
-          parameter$CollisionType %in% c("EID", "OAD")) {
-        reference_annotations[j] <- .reference_double_bond_annotation(c(
-          reference$Name, candidates$AbbreName[[j]], candidates$Name[[j]]
-        ))
-      }
-
-      if (use_isotopes) {
-        ref_iso_pre <- NULL
-        if (exists("lipidomics_get_isotope_pattern_cpp", mode = "function", inherits = TRUE)) {
-          ref_iso_pre <- lipidomics_get_isotope_pattern_cpp(database_path, as.integer(candidates$ID[[j]]))
+    .score_candidates <- function(candidates, score_source = source_type) {
+      scored <- vector("list", nrow(candidates))
+      reference_annotations <- rep(NA_character_, nrow(candidates))
+      spectrum_cache <- new.env(hash = TRUE, parent = emptyenv())
+      spectrum_cache_count <- 0L
+      experimental_oad_classes <- character()
+      experimental_eid_classes <- character()
+      .generate_realtime_collision_reference <- .generate_realtime_collision_reference
+      environment(.generate_realtime_collision_reference) <- environment()
+      for (j in seq_len(nrow(candidates))) {
+        ms2p_obj <- candidates$MS2Peaks[[j]]
+        if (is.matrix(ms2p_obj)) {
+          ref_mtx <- as.matrix(ms2p_obj)
+        } else {
+          ref_mtx <- .parse_ms2peaks_local(ms2p_obj)
         }
-        ref_isotopes_arg <- if (!is.null(ref_iso_pre) && is.matrix(ref_iso_pre) && nrow(ref_iso_pre) > 0) list(ref_iso_pre) else list()
-      } else {
-        ref_isotopes_arg <- list()
-      }
+        ref_spec <- .matrix_to_peak_list(ref_mtx)
 
-      scored[[j]] <- calculate_score(
-        property = property,
-        scan = scan,
-        scan_isotopes = scan_isotopes_arg,
-        reference = reference,
-        reference_isotopes = ref_isotopes_arg,
-        parameter = parameter,
-        annotator_id = as.character(candidates$Table[[j]]),
-        source_type = source_type,
-        priority = 0L,
-        use_ms2 = TRUE
-      )
+        ref_prec <- as.numeric(candidates$PrecursorMZ[[j]])
+        if (!is.finite(ref_prec)) ref_prec <- precursor_mz
+
+        reference <- list(
+          Spectrum = ref_spec,
+          PrecursorMz = ref_prec,
+          Name = as.character(candidates$Name[[j]]),
+          ScanID = as.integer(candidates$ID[[j]]),
+          InChIKey = as.character(candidates$InChIKey[[j]]),
+          CompoundClass = as.character(candidates$CompoundClass[[j]]),
+          Comment = as.character(candidates$Comment[[j]]),
+          ChromXs_RT = as.numeric(candidates$RetentionTime[[j]]),
+          CollisionCrossSection = as.numeric(candidates$CollisionCrossSection[[j]])
+        )
+
+        if (identical(score_source, source_type)) {
+          reference <- .generate_realtime_collision_reference(reference, candidates[j, , drop = FALSE])
+        }
+        if (is.null(reference) || length(reference$Spectrum) == 0) {
+          scored[j] <- list(NULL)
+          next
+        }
+
+        if (!is.null(parameter$CollisionType) &&
+            parameter$CollisionType %in% c("EID", "OAD")) {
+          original_names <- c(candidates$AbbreName[[j]], candidates$Name[[j]])
+          if (is.na(candidates$GeneratedDoubleBondHypothesis[j])) {
+            original_names <- c(reference$Name, original_names)
+          }
+          reference_annotations[j] <- .reference_double_bond_annotation(original_names)
+        }
+
+        if (use_isotopes) {
+          ref_iso_pre <- NULL
+          if (exists("lipidomics_get_isotope_pattern_cpp", mode = "function", inherits = TRUE)) {
+            ref_iso_pre <- lipidomics_get_isotope_pattern_cpp(database_path, as.integer(candidates$ID[[j]]))
+          }
+          ref_isotopes_arg <- if (!is.null(ref_iso_pre) && is.matrix(ref_iso_pre) && nrow(ref_iso_pre) > 0) list(ref_iso_pre) else list()
+        } else {
+          ref_isotopes_arg <- list()
+        }
+
+        scored[[j]] <- calculate_score(
+          property = property,
+          scan = scan,
+          scan_isotopes = scan_isotopes_arg,
+          reference = reference,
+          reference_isotopes = ref_isotopes_arg,
+          parameter = parameter,
+          annotator_id = as.character(candidates$Table[[j]]),
+          source_type = score_source,
+          priority = 0L,
+          use_ms2 = TRUE
+        )
+      }
+      list(scored = scored, annotations = reference_annotations,
+           experimental_oad = experimental_oad_classes,
+           experimental_eid = experimental_eid_classes)
+    }
+    .score_chunk <- function(candidates) {
+      warnings <- list()
+      result <- withCallingHandlers(
+        .score_candidates(candidates),
+        warning = function(w) {
+          warnings[[length(warnings) + 1L]] <<- w
+          invokeRestart("muffleWarning")
+        })
+      result$warnings <- warnings
+      result
+    }
+
+    seed_score <- NULL
+    seed_candidate <- NULL
+    seed_status <- NULL
+    seed_only <- FALSE
+    if (expand_isomers && candidate_selection == "top_match") {
+      seed_results <- .score_candidates(candidates, score_source = "MspDB")
+      reference_matches <- which(vapply(seed_results$scored, function(x) {
+        !is.null(x) && isTRUE(x$IsReferenceMatched)
+      }, logical(1L)))
+      if (length(reference_matches)) {
+        scores <- vapply(seed_results$scored[reference_matches], function(x) x$TotalScore, numeric(1L))
+        if (any(!is.finite(scores))) stop("Non-finite score while ranking non-generated lipid matches.")
+        selected <- reference_matches[which.max(scores)]
+        seed_score <- seed_results$scored[[selected]]
+        seed_candidate <- candidates[selected, , drop = FALSE]
+        seed_status <- "reference_match"
+        candidates <- seed_candidate
+      } else {
+        features_without_seed <- c(features_without_seed, idx0)
+        seed_status <- "no_reference_match"
+        suggested <- which(vapply(seed_results$scored, function(x) {
+          !is.null(x) && isTRUE(x$IsAnnotationSuggested)
+        }, logical(1L)))
+        candidates <- candidates[suggested, , drop = FALSE]
+        seed_results$scored <- seed_results$scored[suggested]
+        seed_results$annotations <- seed_results$annotations[suggested]
+        seed_only <- TRUE
+      }
+    }
+
+    candidate_origins <- seq_len(nrow(candidates))
+    if (expand_isomers && !seed_only) {
+      n_candidates <- nrow(candidates)
+      hypotheses <- lapply(seq_len(n_candidates), function(j) {
+        abbr <- as.character(candidates$AbbreName[[j]])
+        name <- if (!is.na(abbr) && nzchar(abbr)) abbr else as.character(candidates$Name[[j]])
+        if (is.na(name) || !nzchar(name)) {
+          unsupported_isomers <<- unique(c(unsupported_isomers, "<missing name>"))
+          return(NA_character_)
+        }
+        if (!exists(name, envir = isomer_cache, inherits = FALSE)) {
+          generated <- .lipid_candidate_hypotheses(name, parameter$CollisionType, hydroxyl_position_mode)
+          if (identical(parameter$CollisionType, "EID") &&
+              identical(hydroxyl_position_mode, "curated") && !is.null(generated)) {
+            check_names <- generated[!is.na(generated)]
+            if (!length(check_names)) check_names <- name
+            for (check_name in check_names[grepl(";O", check_names, fixed = TRUE)]) {
+              parsed <- .eid_sg_parse_chains(list(Name = check_name))
+              if (nrow(parsed) && any(lengths(parsed$oxidation_positions) < parsed$oxidation)) {
+                unresolved_hydroxyl_count <<- unresolved_hydroxyl_count + 1L
+                if (length(unresolved_hydroxyl_examples) < 5L) {
+                  unresolved_hydroxyl_examples <<- c(unresolved_hydroxyl_examples, name)
+                }
+                break
+              }
+            }
+          }
+          assign(name, generated, envir = isomer_cache)
+        }
+        generated <- get(name, envir = isomer_cache, inherits = FALSE)
+        if (is.null(generated)) {
+          unsupported_isomers <<- unique(c(unsupported_isomers, name))
+          return(NA_character_)
+        }
+        generated
+      })
+      candidate_indices <- rep(seq_len(n_candidates), lengths(hypotheses))
+      generated_hypotheses <- unlist(hypotheses, use.names = FALSE)
+      generated_rows <- which(!is.na(generated_hypotheses))
+      if (length(generated_rows) > 1L &&
+          anyDuplicated(generated_hypotheses[generated_rows]) > 0L) {
+        candidate_inputs <- lapply(seq_len(n_candidates), function(j) {
+          if (!any(!is.na(hypotheses[[j]]))) return(NULL)
+          reference_precursor <- as.numeric(candidates$PrecursorMZ[[j]])
+          if (!is.finite(reference_precursor)) reference_precursor <- precursor_mz
+          .collision_reference_inputs(candidates[j, , drop = FALSE], reference_precursor)
+        })
+        masses <- vapply(candidate_inputs, function(input) {
+          if (is.null(input)) NA_real_ else input$mass
+        }, numeric(1L))
+        adducts <- vapply(candidate_inputs, function(input) {
+          if (is.null(input)) NA_character_ else input$adduct
+        }, character(1L))
+        comparable <- generated_rows[is.finite(masses[candidate_indices[generated_rows]])]
+        keys <- paste(match(generated_hypotheses[comparable], unique(generated_hypotheses[comparable])),
+                      match(masses[candidate_indices[comparable]], unique(masses[candidate_indices[comparable]])),
+                      match(adducts[candidate_indices[comparable]], unique(adducts[candidate_indices[comparable]])),
+                      sep = ":")
+        keep <- rep(TRUE, length(candidate_indices))
+        keep[comparable] <- !duplicated(keys)
+        candidate_indices <- candidate_indices[keep]
+        generated_hypotheses <- generated_hypotheses[keep]
+      }
+      candidates <- candidates[candidate_indices, , drop = FALSE]
+      candidate_origins <- candidate_origins[candidate_indices]
+      candidates$GeneratedDoubleBondHypothesis <- generated_hypotheses
+    }
+
+    hydroxyl_filter_stats <- NULL
+    if (hydroxyl_prefilter && expand_isomers && !seed_only &&
+        identical(parameter$CollisionType, "EID")) {
+      filtered <- .lipid_filter_eid_hydroxyls(candidates, scan, parameter,
+                                              as.integer(hydroxyl_top_k),
+                                              precursor_mz, ion_mode)
+      hydroxyl_filter_stats <- filtered$stats
+      hydroxyl_filtered_total <- hydroxyl_filtered_total + filtered$stats$CandidatesFiltered
+      hydroxyl_weak_groups <- hydroxyl_weak_groups + filtered$stats$GroupsWithoutEvidenceCapped
+      hydroxyl_tied_groups <- hydroxyl_tied_groups + filtered$stats$GroupsWithTiesCapped
+      candidates <- candidates[filtered$keep, , drop = FALSE]
+      candidate_origins <- candidate_origins[filtered$keep]
+    }
+
+    fragment_filter_stats <- NULL
+    fragment_rejected_all <- FALSE
+    if (expand_isomers && database_fragment_prefilter) {
+      if (!"MS2Peaks" %in% names(candidates)) {
+        stop("Database fragment filtering requires an MS2Peaks column.", call. = FALSE)
+      }
+      observed_mz <- vapply(scan$Spectrum, function(peak) peak$Mass, numeric(1L))
+      if (any(!is.finite(observed_mz))) {
+        stop("Database fragment filtering requires finite experimental peak masses.", call. = FALSE)
+      }
+      observed_mz <- sort(observed_mz)
+      representatives <- which(!duplicated(candidate_origins))
+      matched <- vapply(representatives, function(j) {
+        peaks <- candidates$MS2Peaks[[j]]
+        if (!is.matrix(peaks)) {
+          if (!is.null(peaks) && (!is.character(peaks) || length(peaks) != 1L || is.na(peaks))) {
+            stop("Invalid database MS2 spectrum for candidate ", j, ".", call. = FALSE)
+          }
+          if (!is.null(peaks) && nzchar(peaks)) {
+            lines <- strsplit(peaks, "\n", fixed = TRUE)[[1L]]
+            lines <- lines[nzchar(trimws(lines))]
+            if (!length(lines)) {
+              stop("Invalid database MS2 spectrum for candidate ", j, ".", call. = FALSE)
+            }
+            valid <- vapply(lines, function(line) {
+              fields <- strsplit(trimws(line), "[[:space:]]+")[[1L]]
+              length(fields) >= 2L &&
+                all(is.finite(suppressWarnings(as.numeric(fields[1:2]))))
+            }, logical(1L))
+            if (!all(valid)) {
+              stop("Invalid database MS2 spectrum for candidate ", j, ".", call. = FALSE)
+            }
+          }
+          peaks <- .parse_ms2peaks_local(peaks)
+          if (exists("lines", inherits = FALSE) &&
+              (!is.matrix(peaks) || nrow(peaks) != length(lines))) {
+            stop("Invalid database MS2 spectrum for candidate ", j, ".", call. = FALSE)
+          }
+        }
+        if (!is.matrix(peaks) || !is.numeric(peaks) || ncol(peaks) < 2L) {
+          stop("Invalid database MS2 spectrum for candidate ", j, ".", call. = FALSE)
+        }
+        target <- peaks[, 1L]
+        if (any(!is.finite(target))) {
+          stop("Non-finite database fragment mass for candidate ", j, ".", call. = FALSE)
+        }
+        if (!length(target)) return(FALSE)
+        target <- sort(target)
+        index <- findInterval(observed_mz, target)
+        left <- abs(observed_mz - target[pmax(index, 1L)])
+        right <- abs(observed_mz - target[pmin(index + 1L, length(target))])
+        left[index == 0L] <- Inf
+        right[index == length(target)] <- Inf
+        sum(pmin(left, right) < 0.01) >= 1L
+      }, logical(1L))
+      keep <- matched[match(candidate_origins, candidate_origins[representatives])]
+      fragment_filter_stats <- list(CandidatesBefore = nrow(candidates),
+                                    CandidatesFiltered = sum(!keep))
+      fragment_rejected_all <- length(keep) > 0L && !any(keep)
+      database_fragment_filtered_total <- database_fragment_filtered_total + sum(!keep)
+      candidates <- candidates[keep, , drop = FALSE]
+      if (seed_only) {
+        seed_results$scored <- seed_results$scored[keep]
+        seed_results$annotations <- seed_results$annotations[keep]
+      }
+    }
+    cat(crayon::green(paste0(" ", nrow(candidates), " candidates have been prepared to predict and score.\n")))
+    if (seed_only) {
+      chunks <- list(seed_results)
+    } else if (ncore == 1L || nrow(candidates) <= 1L) {
+      chunks <- list(.score_candidates(candidates))
+    } else {
+      needed_workers <- min(ncore, nrow(candidates))
+      if (is.null(scoring_backend) || scoring_workers < needed_workers) {
+        if (!is.null(scoring_backend)) BiocParallel::bpstop(scoring_backend)
+        scoring_backend <- NULL
+        scoring_backend <- if (.Platform$OS.type == "windows") {
+          BiocParallel::SnowParam(workers = needed_workers, stop.on.error = TRUE)
+        } else {
+          BiocParallel::MulticoreParam(workers = needed_workers, stop.on.error = TRUE)
+        }
+        scoring_backend <- BiocParallel::bpstart(scoring_backend)
+        scoring_workers <- needed_workers
+      }
+      worker_env <- new.env(parent = parent.env(environment()))
+      for (name in c(".score_chunk", ".score_candidates", ".generate_realtime_collision_reference",
+                     ".collision_reference_inputs", ".reference_double_bond_annotation",
+                     ".parse_ms2peaks_local", ".matrix_to_peak_list")) {
+        fun <- get(name, envir = environment(), inherits = FALSE)
+        environment(fun) <- worker_env
+        assign(name, fun, envir = worker_env)
+      }
+      for (name in c("parameter", "source_type", "expand_isomers", "candidate_count",
+                     "ion_mode", "precursor_mz", "scan", "property", "scan_isotopes_arg",
+                     "database_path", "use_isotopes")) {
+        assign(name, get(name, envir = environment(), inherits = FALSE), envir = worker_env)
+      }
+      worker_cache <- new.env(hash = TRUE, parent = emptyenv())
+      for (name in unsupported_isomers) {
+        assign(name, NULL, envir = worker_cache)
+      }
+      worker_env$isomer_cache <- worker_cache
+      groups <- split(seq_len(nrow(candidates)),
+                      cut(seq_len(nrow(candidates)), breaks = needed_workers,
+                          labels = FALSE))
+      candidate_chunks <- lapply(groups, function(indices) candidates[indices, , drop = FALSE])
+      chunks <- BiocParallel::bplapply(candidate_chunks, worker_env$.score_chunk,
+                                      BPPARAM = scoring_backend)
+      chunks <- unname(chunks)
+      for (chunk in chunks) {
+        for (w in chunk$warnings) warning(w)
+      }
+    }
+    scored <- unlist(lapply(chunks, `[[`, "scored"), recursive = FALSE)
+    reference_annotations <- unlist(lapply(chunks, `[[`, "annotations"), use.names = FALSE)
+    experimental_oad_classes <- unique(c(experimental_oad_classes,
+                                          unlist(lapply(chunks, `[[`, "experimental_oad"))))
+    experimental_eid_classes <- unique(c(experimental_eid_classes,
+                                          unlist(lapply(chunks, `[[`, "experimental_eid"))))
+
+    if (identical(seed_status, "reference_match") && !fragment_rejected_all &&
+        !any(!vapply(scored, is.null, logical(1L)))) {
+      features_without_generated_scores <- c(features_without_generated_scores, idx0)
+      scored <- list(seed_score)
+      reference_annotations <- seed_results$annotations[selected]
+      candidates <- seed_candidate
     }
 
     keep <- !vapply(scored, is.null, logical(1L))
@@ -568,7 +1332,14 @@ PerformLipidsAnalysis <- function(
 
     if (length(scored) > 0) {
       ord <- order(vapply(scored, function(x) x$TotalScore, numeric(1L)), decreasing = TRUE)
-      ord <- ord[seq_len(min(length(ord), top_n))]
+      cutoff <- min(length(ord), top_n)
+      if (expand_isomers && length(ord) > cutoff) {
+        scores <- vapply(scored, function(x) x$TotalScore, numeric(1L))
+        if (any(!is.finite(scores))) stop("Non-finite score while ranking generated lipid hypotheses.")
+        ord <- ord[scores[ord] >= scores[ord[cutoff]]]
+      } else {
+        ord <- ord[seq_len(cutoff)]
+      }
       scored <- scored[ord]
       reference_annotations <- reference_annotations[ord]
       cand_kept <- cand_kept[ord, , drop = FALSE]
@@ -586,6 +1357,7 @@ PerformLipidsAnalysis <- function(
           Name = s$Name,
           AbbreName = if ("AbbreName" %in% names(cand_kept)) as.character(cand_kept$AbbreName[k]) else "",
           ReferenceDoubleBondAnnotation = reference_annotations[k],
+          GeneratedDoubleBondHypothesis = cand_kept$GeneratedDoubleBondHypothesis[k],
           InChIKey = s$InChIKey,
           TotalScore = s$TotalScore,
           WeightedDotProduct = s$WeightedDotProduct,
@@ -602,10 +1374,21 @@ PerformLipidsAnalysis <- function(
 
     lipid_match_res[[i]] <- list(
       FeatureIndex = idx0,
-      CandidateCount = as.integer(nrow(candidates)),
+      CandidateCount = as.integer(candidate_count),
       Scores = scored,
       CandidateMeta = cand_kept
     )
+    if (expand_isomers && candidate_selection == "top_match") {
+      lipid_match_res[[i]]$SeedStatus <- seed_status
+      lipid_match_res[[i]]$SeedScore <- seed_score
+      lipid_match_res[[i]]$SeedCandidate <- seed_candidate
+    }
+    if (!is.null(hydroxyl_filter_stats)) {
+      lipid_match_res[[i]]$HydroxylPrefilter <- hydroxyl_filter_stats
+    }
+    if (!is.null(fragment_filter_stats)) {
+      lipid_match_res[[i]]$DatabaseFragmentPrefilter <- fragment_filter_stats
+    }
 
   }
 
@@ -613,6 +1396,59 @@ PerformLipidsAnalysis <- function(
   lipid_top_hits <- if (length(top_hit_rows) > 0) do.call(rbind, top_hit_rows) else data.frame()
   if (!"ReferenceDoubleBondAnnotation" %in% names(lipid_top_hits)) {
     lipid_top_hits$ReferenceDoubleBondAnnotation <- character()
+  }
+  if (!"GeneratedDoubleBondHypothesis" %in% names(lipid_top_hits)) {
+    lipid_top_hits$GeneratedDoubleBondHypothesis <- character()
+  }
+  if (length(unsupported_isomers)) {
+    warning("Isomer expansion was unavailable for ", length(unsupported_isomers),
+            " lipid name(s); those candidates were not expanded. Examples: ",
+            paste(utils::head(unsupported_isomers, 5L), collapse = ", "), call. = FALSE)
+  }
+  if (unresolved_hydroxyl_count > 0L) {
+    warning("The curated hydroxyl dictionary left positions unresolved for ",
+            unresolved_hydroxyl_count, " lipid name(s). The dictionary is incomplete; ",
+            "positional ladder evidence may be unavailable. Examples: ",
+            paste(unresolved_hydroxyl_examples, collapse = ", "), call. = FALSE)
+  }
+  if (length(features_without_seed)) {
+    warning("No non-generated reference match for ", length(features_without_seed),
+            " feature(s); generated EID/OAD hypotheses were not scored. Examples: ",
+            paste(utils::head(features_without_seed, 5L), collapse = ", "),
+            " (zero-based feature indices).", call. = FALSE)
+  }
+  if (length(features_without_generated_scores)) {
+    warning("No generated EID/OAD spectrum could be scored for ",
+            length(features_without_generated_scores),
+            " feature(s); the non-generated seed was retained. Examples: ",
+            paste(utils::head(features_without_generated_scores, 5L), collapse = ", "),
+            " (zero-based feature indices).", call. = FALSE)
+  }
+  if (hydroxyl_filtered_total > 0L) {
+    warning("Experimental EID hydroxyl prefilter removed ", hydroxyl_filtered_total,
+            " candidate(s). It is not validated and may discard correct structures.",
+            call. = FALSE)
+  }
+  if (hydroxyl_weak_groups > 0L || hydroxyl_tied_groups > 0L) {
+    warning("Experimental EID hydroxyl prefilter capped ", hydroxyl_weak_groups,
+            " group(s) with insufficient evidence and split ties in ",
+            hydroxyl_tied_groups, " group(s). Ties are resolved by input order, ",
+            "not by evidence.", call. = FALSE)
+  }
+  if (database_fragment_filtered_total > 0L) {
+    warning("Database fragment prefilter removed ", database_fragment_filtered_total,
+            " candidate(s). Database spectra may differ from generated EID/OAD references; ",
+            "valid candidates may be discarded.", call. = FALSE)
+  }
+  if (length(experimental_oad_classes)) {
+    warning("Experimental OAD ceramide spectra were used for ",
+            paste(experimental_oad_classes, collapse = ", "),
+            "; these models are not validated by MSDIAL.", call. = FALSE)
+  }
+  if (length(experimental_eid_classes)) {
+    warning("Experimental EID spectra were used for ",
+            paste(experimental_eid_classes, collapse = ", "),
+            "; these models or extensions have not been validated by MSDIAL.", call. = FALSE)
   }
 
   mSet@MSnResults[["LipidMatchRes"]] <- lipid_match_res
@@ -706,15 +1542,20 @@ LipidSpectraSearching <- function(ConsensusRes, idxs, peak_matrix, ppm_ms1, ppm_
         rs[!is.na(rs)]
       })
       cl <- makeCluster(getOption("cl.cores", ncores))
-      clusterExport(cl, c("LipidSpectraSearching", "ConsensusRes", "peak_matrix", "ppm1", "ppm2", "rt_tol", "database_path", "use_rt", "useEntropy"), envir = environment())
-      parts <- parLapply(cl, 1:ncores, function(x, ft_idx_grps, ConsensusRes, peak_matrix, ppm1, ppm2, rt_tol, db_path, use_rt, useEntropy, scanrts_ms1, scan_ms1, ion_mode) {
+      clusterExport(cl, c("LipidSpectraSearching", "ConsensusRes", "peak_matrix", "ppm1", "ppm2", "rt_tol", "database_path", "use_rt", "useEntropy"), 
+                    envir = environment())
+      parts <- parLapply(cl, 1:ncores, function(x, ft_idx_grps, ConsensusRes, peak_matrix, ppm1, 
+                                                ppm2, rt_tol, db_path, use_rt, useEntropy, scanrts_ms1, scan_ms1, ion_mode) {
         LipidSpectraSearching(ConsensusRes, ft_idx_grps[[x]], peak_matrix, ppm1, ppm2, rt_tol,
                               scanrts_ms1, scan_ms1,
                               ion_mode = ion_mode,
                               database_path = db_path,
                               use_rt = use_rt,
                               useEntropy = useEntropy)
-      }, ft_idx_grps = ft_idx_grps, ConsensusRes = ConsensusRes, peak_matrix = peak_matrix, ppm1 = ppm1, ppm2 = ppm2, rt_tol = rt_tol, db_path = database_path, use_rt = use_rt, useEntropy = useEntropy, scanrts_ms1 = mSet@MSnData[["scanrts_ms1"]], scan_ms1 = mSet@MSnData[["scan_ms1"]], ion_mode = mSet@MSnData[["ion_mode"]])
+      }, ft_idx_grps = ft_idx_grps, ConsensusRes = ConsensusRes, 
+      peak_matrix = peak_matrix, ppm1 = ppm1, ppm2 = ppm2, rt_tol = rt_tol, 
+      db_path = database_path, use_rt = use_rt, useEntropy = useEntropy, 
+      scanrts_ms1 = mSet@MSnData[["scanrts_ms1"]], scan_ms1 = mSet@MSnData[["scan_ms1"]], ion_mode = mSet@MSnData[["ion_mode"]])
       stopCluster(cl)
       res <- do.call(c, parts)
       mSet@MSnResults[["LipidDBMatchRes"]] <- res
