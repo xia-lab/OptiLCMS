@@ -71,6 +71,126 @@ PerformLipidIDMapping <- function(
   list(adduct = adduct, mass = neutral_mass)
 }
 
+.lipid_shortlist_eid_class <- function(candidates, origins, eligible, class, scan, parameter,
+                                      limit, precursor_mz, reference_inputs) {
+  keep <- rep(TRUE, nrow(candidates))
+  hypotheses <- candidates$GeneratedDoubleBondHypothesis
+  if (length(eligible) <= limit) return(list(keep = keep, stats = NULL))
+
+  tolerance <- parameter[["Ms2Tolerance"]]
+  if (is.null(tolerance)) tolerance <- 0.025
+  if (!is.numeric(tolerance) || is.complex(tolerance) || length(tolerance) != 1L ||
+      !is.finite(tolerance) || tolerance <= 0) {
+    stop("EID shortlisting requires a positive finite Ms2Tolerance.", call. = FALSE)
+  }
+  mz <- vapply(scan$Spectrum, function(peak) peak$Mass, numeric(1L))
+  intensity <- vapply(scan$Spectrum, function(peak) peak$Intensity, numeric(1L))
+  lower <- if (is.null(parameter$MassRangeBegin)) 0 else parameter$MassRangeBegin
+  upper <- if (is.null(parameter$MassRangeEnd)) Inf else parameter$MassRangeEnd
+  valid <- which(is.finite(mz) & is.finite(intensity) & intensity > 0 &
+                   mz >= lower & mz <= upper & abs(mz - precursor_mz) > tolerance)
+  valid <- valid[order(mz[valid], -intensity[valid])]
+  valid <- valid[!duplicated(mz[valid])]
+  mz <- mz[valid]
+  intensity <- sqrt(intensity[valid])
+  observed_matches <- function(target) {
+    target <- target[is.finite(target)]
+    if (!length(mz) || !length(target)) return(integer())
+    index <- findInterval(target, mz)
+    right <- pmin(index + 1L, length(mz))
+    left <- pmax(index, 1L)
+    nearest <- ifelse(abs(mz[left] - target) <= abs(mz[right] - target), left, right)
+    sort(unique(nearest[abs(mz[nearest] - target) < tolerance]))
+  }
+
+  # Chain diagnostics depend on composition and sn-2 placement. Reuse each
+  # diagnostic group across all double-bond positional isomers.
+  is_tg <- identical(class, "TG")
+  compositions <- gsub("\\([0-9ZEze,]+\\)", "", hypotheses[eligible])
+  if (is_tg) {
+    compositions <- substring(compositions, 4L)
+  } else if (class != "Cer") {
+    # Chain diagnostic masses depend on the oxygen count, even when OH sites differ.
+    oxidized <- which(grepl("OH", compositions, fixed = TRUE))
+    labels <- compositions[oxidized]
+    sites <- gregexpr("\\((?:[0-9]+OH,?)+\\)", labels, perl = TRUE)
+    replacement <- lapply(regmatches(labels, sites), function(x) {
+      if (length(x)) paste0(";O", lengths(strsplit(x, ",", fixed = TRUE))) else character()
+    })
+    regmatches(labels, sites) <- replacement
+    compositions[oxidized] <- labels
+  }
+  groups <- split(seq_along(eligible), origins[eligible])
+  supported_chains <- matched_peaks <- integer(length(eligible))
+  matched_intensity <- numeric(length(eligible))
+  composition_groups <- character(length(eligible))
+  precursor_error <- rep(Inf, length(eligible))
+  for (group in groups) {
+    j <- eligible[group[1L]]
+    reference_mz <- as.numeric(candidates$PrecursorMZ[[j]])
+    if (is.finite(reference_mz)) precursor_error[group] <- abs(reference_mz - precursor_mz)
+    inputs <- reference_inputs(candidates[j, , drop = FALSE],
+                              if (is.finite(reference_mz)) reference_mz else precursor_mz)
+    composition_sets <- split(group, compositions[group])
+    cache <- new.env(parent = emptyenv())
+    chain_matches <- function(label, sn2) {
+      key <- paste(sn2, label, sep = ":")
+      if (!exists(key, envir = cache, inherits = FALSE)) {
+        chain <- .eid_sg_parse_chains(list(Name = paste("TG", label)))
+        peaks <- if (sn2) {
+          .eid_sg_tg_position_peaks(NULL, inputs$mass, chain, inputs$adduct)
+        } else .eid_sg_tg_chain_peaks(NULL, inputs$mass, chain, inputs$adduct)
+        assign(key, observed_matches(peaks$Mass), envir = cache)
+      }
+      get(key, envir = cache, inherits = FALSE)
+    }
+    for (variants in composition_sets) {
+      composition <- compositions[variants[1L]]
+      if (is_tg) {
+        tokens <- strsplit(composition, "/", fixed = TRUE)[[1L]]
+        if (length(tokens) != 3L) next
+        # Swapping outer chains leaves chain-level evidence unchanged.
+        composition_groups[variants] <- paste(c(origins[j], tokens[2L], sort(tokens[c(1L, 3L)])),
+                                              collapse = "/")
+        if (!length(mz) || !is.finite(inputs$mass) ||
+            !inputs$adduct %in% c("[M+H]+", "[M+NH4]+", "[M+Na]+")) next
+        hits <- Map(chain_matches, tokens, c(FALSE, TRUE, FALSE))
+        supported_chains[variants] <- length(unique(tokens[lengths(hits) > 0L]))
+        matched <- sort(unique(unlist(hits, use.names = FALSE)))
+      } else {
+        composition_groups[variants] <- paste(origins[j], composition, sep = ":")
+        lipid <- list(Name = composition, Mass = inputs$mass)
+        if (!length(mz) || !is.finite(inputs$mass) ||
+            !can_generate_eid_lipid_spectrum(lipid, inputs$adduct)) next
+        peaks <- .eid_sg_generate_class(lipid, .eid_sg_class(composition), inputs$adduct)$Spectrum
+        diagnostic <- grepl("(^|,)(acylchain|snposition)(,|$)", peaks$SpectrumComment)
+        matched <- observed_matches(peaks$Mass[diagnostic])
+      }
+      matched_peaks[variants] <- length(matched)
+      matched_intensity[variants] <- sum(intensity[matched])
+    }
+  }
+
+  # Give equally supported compositions representation before filling the
+  # remaining slots with additional double-bond positions from each group.
+  within_composition <- stats::ave(seq_along(eligible), composition_groups, supported_chains,
+                                  matched_peaks, matched_intensity, FUN = seq_along)
+  ranked <- order(-supported_chains, -matched_peaks, -matched_intensity, within_composition, precursor_error,
+                  hypotheses[eligible], method = "radix")
+  selected <- ranked[seq_len(limit)]
+  rejected <- ranked[seq.int(limit + 1L, length(ranked))]
+  keep[eligible[rejected]] <- FALSE
+  boundary <- ranked[c(limit, limit + 1L)]
+  stats <- list(CandidatesBefore = length(eligible), CandidatesRetained = length(selected),
+                CandidatesFiltered = length(rejected),
+                CandidatesWithEvidence = sum(matched_peaks > 0L),
+                RetainedWithEvidence = sum(matched_peaks[selected] > 0L),
+                CutoffTied = length(unique(supported_chains[boundary])) == 1L &&
+                  length(unique(matched_peaks[boundary])) == 1L &&
+                  length(unique(matched_intensity[boundary])) == 1L)
+  list(keep = keep, stats = stats)
+}
+
 .lipid_eid_hydroxyl_ladder_losses <- function(class, chains, chain_index, adduct, name) {
   if (class == "SHexCer") {
     if (!adduct %in% c("[M+H]+", "[M+Na]+") ||
@@ -275,6 +395,10 @@ PerformLipidIDMapping <- function(
 #'   highest-scoring non-generated reference match.
 #'   The database-fragment prefilter is enabled for generated EID/OAD searches;
 #'   set \code{parameter$database_fragment_prefilter <- FALSE} to disable it.
+#'   \code{parameter$eid_candidate_limit_per_class} limits generated EID
+#'   hypotheses sent to full scoring to 2500 per lipid class per feature,
+#'   including TG. Set it to \code{Inf} to score every generated hypothesis
+#'   that passes the other filters.
 #'   For generated EID references, \code{parameter$hydroxyl_position_mode}
 #'   defaults to \code{"curated"}; set it to \code{"all"} to enumerate all
 #'   available hydroxyl positions as before.
@@ -312,6 +436,17 @@ PerformLipidIDMapping <- function(
 #'   \code{DatabaseFragmentPrefilter} reports the number of candidates before
 #'   and removed by the database-fragment test when enabled. Counts are
 #'   expanded hypotheses after any hydroxyl prefilter, not original records.
+#'   \code{GeneratedEidTgBypassed} counts generated EID TG hypotheses routed
+#'   directly to TG shortlisting and scoring.
+#'   \code{GeneratedEidClassBypassed} counts generated EID hypotheses routed
+#'   directly to shortlisting for other classes that exceed their limit.
+#'   When the EID TG limit is reached, \code{EidTgShortlist} reports how many
+#'   TG hypotheses were considered, retained, and supported by chain evidence,
+#'   and whether the cutoff split equally supported candidates.
+#'   \code{EidClassShortlist} reports the same diagnostics by lipid class.
+#'   \code{EidTgBestHit} reports the highest-scoring generated EID TG
+#'   hypothesis and its overall rank, including when it falls outside
+#'   \code{LipidTopHits}.
 #'   \item \code{mSet@MSnResults$LipidTopHits}: summary table of the top-\code{top_n} hits per feature.
 #'   Its \code{ReferenceDoubleBondAnnotation} column contains the reference
 #'   candidate's lipid name when it explicitly specifies double-bond positions
@@ -357,6 +492,22 @@ PerformLipidIDMapping <- function(
 #' spectra may differ from generated EID/OAD spectra, so valid candidates may be
 #' discarded. The workflow warns when candidates are removed. It runs after
 #' seed selection and hypothesis expansion, so it does not reduce their cost.
+#' Generated EID TG hypotheses skip the library-fragment test because their
+#' predicted diagnostic fragments can differ from the seed library spectrum.
+#' After the enabled prefilters, the generated EID TG shortlist ranks excess
+#' TG hypotheses by the number of distinct chains and experimental peaks that
+#' match predicted acyl-chain or sn-2 diagnostic fragments. It uses
+#' \code{parameter$Ms2Tolerance}, uses matched experimental intensity to
+#' break count ties, and favors representing different chain
+#' compositions when their evidence ties. Positional isomers can share the
+#' same chain evidence, so a finite limit can discard the best full-spectrum
+#' match.
+#' For other generated EID classes above their configured cap, the workflow
+#' skips the library-fragment test and ranks compositions using predicted
+#' acyl-chain and sn-position fragments from the class's EID reference model.
+#' It counts distinct matching experimental peaks and uses their intensities
+#' and composition diversity to break ties. With weak or tied evidence, the
+#' cap can remove valid positional isomers.
 #' In \code{"curated"} mode, EID uses a dictionary keyed by chain type, carbon
 #' count, product double-bond positions and oxygen count. It includes
 #' documented structures such as selected free oxylipins and phytosphingosine,
@@ -522,6 +673,14 @@ PerformLipidsAnalysis <- function(
   if (!is.logical(database_fragment_prefilter) || length(database_fragment_prefilter) != 1L ||
       is.na(database_fragment_prefilter)) {
     stop("parameter$database_fragment_prefilter must be TRUE or FALSE.", call. = FALSE)
+  }
+  eid_class_limit <- parameter[["eid_candidate_limit_per_class", exact = TRUE]]
+  if (is.null(eid_class_limit)) eid_class_limit <- 2500L
+  if (!is.numeric(eid_class_limit) || is.complex(eid_class_limit) ||
+      length(eid_class_limit) != 1L || is.na(eid_class_limit) ||
+      eid_class_limit < 1 || eid_class_limit != floor(eid_class_limit) ||
+      (is.finite(eid_class_limit) && eid_class_limit > .Machine$integer.max)) {
+    stop("parameter$eid_candidate_limit_per_class must be a positive integer or Inf.", call. = FALSE)
   }
   hydroxyl_position_mode <- parameter[["hydroxyl_position_mode", exact = TRUE]]
   if (is.null(hydroxyl_position_mode)) hydroxyl_position_mode <- "curated"
@@ -870,6 +1029,7 @@ PerformLipidsAnalysis <- function(
   hydroxyl_weak_groups <- 0L
   hydroxyl_tied_groups <- 0L
   database_fragment_filtered_total <- 0L
+  eid_class_filtered_total <- 0
   scoring_backend <- NULL
   scoring_workers <- 0L
   on.exit(if (!is.null(scoring_backend)) BiocParallel::bpstop(scoring_backend), add = TRUE)
@@ -1197,6 +1357,14 @@ PerformLipidsAnalysis <- function(
       candidate_origins <- candidate_origins[filtered$keep]
     }
 
+    generated_classes <- character()
+    capped_classes <- character()
+    if (expand_isomers && !seed_only && identical(parameter$CollisionType, "EID") &&
+        nrow(candidates) > eid_class_limit) {
+      generated_classes <- sub("[[:space:]].*$", "", candidates$GeneratedDoubleBondHypothesis)
+      class_counts <- table(generated_classes)
+      capped_classes <- names(class_counts)[class_counts > eid_class_limit]
+    }
     fragment_filter_stats <- NULL
     fragment_rejected_all <- FALSE
     if (expand_isomers && database_fragment_prefilter) {
@@ -1208,7 +1376,21 @@ PerformLipidsAnalysis <- function(
         stop("Database fragment filtering requires finite experimental peak masses.", call. = FALSE)
       }
       observed_mz <- sort(observed_mz)
-      representatives <- which(!duplicated(candidate_origins))
+      hypotheses <- candidates$GeneratedDoubleBondHypothesis
+      # Generated EID TGs use predicted TG fragments for evidence. The seed's
+      # library spectrum can have little overlap even when the EID model fits.
+      keep <- if (identical(parameter$CollisionType, "EID")) {
+        !is.na(hypotheses) & startsWith(hypotheses, "TG ")
+      } else rep(FALSE, nrow(candidates))
+      bypassed_tg <- sum(keep)
+      bypassed_other <- 0L
+      if (length(generated_classes)) {
+        bypass <- generated_classes %in% setdiff(capped_classes, "TG")
+        bypassed_other <- sum(bypass)
+        keep <- keep | bypass
+      }
+      tested <- which(!keep)
+      representatives <- tested[!duplicated(candidate_origins[tested])]
       matched <- vapply(representatives, function(j) {
         peaks <- candidates$MS2Peaks[[j]]
         if (!is.matrix(peaks)) {
@@ -1250,18 +1432,37 @@ PerformLipidsAnalysis <- function(
         right <- abs(observed_mz - target[pmin(index + 1L, length(target))])
         left[index == 0L] <- Inf
         right[index == length(target)] <- Inf
-        sum(pmin(left, right) < 0.01) >= 1L
+        sum(pmin(left, right) < 0.01) >= 2L
       }, logical(1L))
-      keep <- matched[match(candidate_origins, candidate_origins[representatives])]
+      keep[tested] <- matched[match(candidate_origins[tested], candidate_origins[representatives])]
       fragment_filter_stats <- list(CandidatesBefore = nrow(candidates),
                                     CandidatesFiltered = sum(!keep))
+      if (bypassed_tg) fragment_filter_stats$GeneratedEidTgBypassed <- bypassed_tg
+      if (bypassed_other) fragment_filter_stats$GeneratedEidClassBypassed <- bypassed_other
       fragment_rejected_all <- length(keep) > 0L && !any(keep)
       database_fragment_filtered_total <- database_fragment_filtered_total + sum(!keep)
       candidates <- candidates[keep, , drop = FALSE]
+      candidate_origins <- candidate_origins[keep]
+      if (length(generated_classes)) generated_classes <- generated_classes[keep]
       if (seed_only) {
         seed_results$scored <- seed_results$scored[keep]
         seed_results$annotations <- seed_results$annotations[keep]
       }
+    }
+    eid_class_stats <- list()
+    if (length(capped_classes)) {
+      keep <- rep(TRUE, nrow(candidates))
+      for (class in capped_classes) {
+        eligible <- which(generated_classes == class)
+        shortlisted <- .lipid_shortlist_eid_class(candidates, candidate_origins, eligible, class,
+                                                   scan, parameter, eid_class_limit, precursor_mz,
+                                                   .collision_reference_inputs)
+        if (is.null(shortlisted$stats)) next
+        eid_class_stats[[class]] <- shortlisted$stats
+        keep <- keep & shortlisted$keep
+        eid_class_filtered_total <- eid_class_filtered_total + shortlisted$stats$CandidatesFiltered
+      }
+      candidates <- candidates[keep, , drop = FALSE]
     }
     cat(crayon::green(paste0(" ", nrow(candidates), " candidates have been prepared to predict and score.\n")))
     if (seed_only) {
@@ -1329,12 +1530,27 @@ PerformLipidsAnalysis <- function(
     scored <- scored[keep]
     reference_annotations <- reference_annotations[keep]
     cand_kept <- candidates[keep, , drop = FALSE]
+    eid_tg_best_hit <- NULL
 
     if (length(scored) > 0) {
-      ord <- order(vapply(scored, function(x) x$TotalScore, numeric(1L)), decreasing = TRUE)
+      scores <- vapply(scored, function(x) x$TotalScore, numeric(1L))
+      if (expand_isomers && identical(parameter$CollisionType, "EID")) {
+        generated <- cand_kept$GeneratedDoubleBondHypothesis
+        tg_rows <- which(!is.na(generated) & startsWith(generated, "TG ") & is.finite(scores))
+        if (length(tg_rows)) {
+          best <- tg_rows[which.max(scores[tg_rows])]
+          eid_tg_best_hit <- data.frame(
+            LibraryID = cand_kept$ID[best], AbbreName = cand_kept$AbbreName[best],
+            GeneratedDoubleBondHypothesis = generated[best], TotalScore = scores[best],
+            Rank = 1L + sum(scores > scores[best], na.rm = TRUE),
+            IsReferenceMatched = isTRUE(scored[[best]]$IsReferenceMatched),
+            stringsAsFactors = FALSE
+          )
+        }
+      }
+      ord <- order(scores, decreasing = TRUE)
       cutoff <- min(length(ord), top_n)
       if (expand_isomers && length(ord) > cutoff) {
-        scores <- vapply(scored, function(x) x$TotalScore, numeric(1L))
         if (any(!is.finite(scores))) stop("Non-finite score while ranking generated lipid hypotheses.")
         ord <- ord[scores[ord] >= scores[ord[cutoff]]]
       } else {
@@ -1389,6 +1605,15 @@ PerformLipidsAnalysis <- function(
     if (!is.null(fragment_filter_stats)) {
       lipid_match_res[[i]]$DatabaseFragmentPrefilter <- fragment_filter_stats
     }
+    if (length(eid_class_stats)) {
+      lipid_match_res[[i]]$EidClassShortlist <- eid_class_stats
+    }
+    if (!is.null(eid_class_stats$TG)) {
+      lipid_match_res[[i]]$EidTgShortlist <- eid_class_stats$TG
+    }
+    if (!is.null(eid_tg_best_hit)) {
+      lipid_match_res[[i]]$EidTgBestHit <- eid_tg_best_hit
+    }
 
   }
 
@@ -1404,6 +1629,12 @@ PerformLipidsAnalysis <- function(
     warning("Isomer expansion was unavailable for ", length(unsupported_isomers),
             " lipid name(s); those candidates were not expanded. Examples: ",
             paste(utils::head(unsupported_isomers, 5L), collapse = ", "), call. = FALSE)
+  }
+  if (eid_class_filtered_total > 0) {
+    warning("The per-class EID shortlist removed ", eid_class_filtered_total,
+            " generated hypotheses before full scoring. See EidClassShortlist for per-class ",
+            "evidence and cutoff ties. Set parameter$eid_candidate_limit_per_class = Inf to disable it.",
+            call. = FALSE)
   }
   if (unresolved_hydroxyl_count > 0L) {
     warning("The curated hydroxyl dictionary left positions unresolved for ",

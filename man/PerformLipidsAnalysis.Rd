@@ -44,6 +44,10 @@ The collision type is used for real-time spectrum generation only when
 highest-scoring non-generated reference match.
 The database-fragment prefilter is enabled for generated EID/OAD searches;
 set \code{parameter$database_fragment_prefilter <- FALSE} to disable it.
+\code{parameter$eid_candidate_limit_per_class} limits generated EID
+hypotheses sent to full scoring to 2500 per lipid class per feature,
+including TG. Set it to \code{Inf} to score every generated hypothesis
+that passes the other filters.
 For generated EID references, \code{parameter$hydroxyl_position_mode}
 defaults to \code{"curated"}; set it to \code{"all"} to enumerate all
 available hydroxyl positions as before.
@@ -85,6 +89,17 @@ sufficient evidence and groups whose ties were split.
 \code{DatabaseFragmentPrefilter} reports the number of candidates before
 and removed by the database-fragment test when enabled. Counts are
 expanded hypotheses after any hydroxyl prefilter, not original records.
+\code{GeneratedEidTgBypassed} counts generated EID TG hypotheses routed
+directly to TG shortlisting and scoring.
+\code{GeneratedEidClassBypassed} counts generated EID hypotheses routed
+directly to shortlisting for other classes that exceed their limit.
+When the EID TG limit is reached, \code{EidTgShortlist} reports how many
+TG hypotheses were considered, retained, and supported by chain evidence,
+and whether the cutoff split equally supported candidates.
+\code{EidClassShortlist} reports the same diagnostics by lipid class.
+\code{EidTgBestHit} reports the highest-scoring generated EID TG
+hypothesis and its overall rank, including when it falls outside
+\code{LipidTopHits}.
 \item \code{mSet@MSnResults$LipidTopHits}: summary table of the top-\code{top_n} hits per feature.
 Its \code{ReferenceDoubleBondAnnotation} column contains the reference
 candidate's lipid name when it explicitly specifies double-bond positions
@@ -140,6 +155,22 @@ database spectra fail the test. This is a potentially lossy filter: database
 spectra may differ from generated EID/OAD spectra, so valid candidates may be
 discarded. The workflow warns when candidates are removed. It runs after
 seed selection and hypothesis expansion, so it does not reduce their cost.
+Generated EID TG hypotheses skip the library-fragment test because their
+predicted diagnostic fragments can differ from the seed library spectrum.
+After the enabled prefilters, the generated EID TG shortlist ranks excess
+TG hypotheses by the number of distinct chains and experimental peaks that
+match predicted acyl-chain or sn-2 diagnostic fragments. It uses
+\code{parameter$Ms2Tolerance}, uses matched experimental intensity to
+break count ties, and favors representing different chain
+compositions when their evidence ties. Positional isomers can share the
+same chain evidence, so a finite limit can discard the best full-spectrum
+match.
+For other generated EID classes above their configured cap, the workflow
+skips the library-fragment test and ranks compositions using predicted
+acyl-chain and sn-position fragments from the class's EID reference model.
+It counts distinct matching experimental peaks and uses their intensities
+and composition diversity to break ties. With weak or tied evidence, the
+cap can remove valid positional isomers.
 In \code{"curated"} mode, EID uses a dictionary keyed by chain type, carbon
 count, product double-bond positions and oxygen count. It includes
 documented structures such as selected free oxylipins and phytosphingosine,

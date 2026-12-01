@@ -1060,7 +1060,8 @@ new_ms_ref_search_parameter <- function(
     matched_peaks_percentage_cutoff     = 0.0,
     minimum_spectrum_match              = 0,
     collision_type                      = "CID",
-    lipid_bond_rules                    = "mammalian"
+    lipid_bond_rules                    = "mammalian",
+    eid_candidate_limit_per_class       = 2500L
 ) {
   list(
     Ms1Tolerance                       = ms1_tolerance,
@@ -1079,6 +1080,7 @@ new_ms_ref_search_parameter <- function(
     CollisionType                      = collision_type,
     candidate_selection                = "all",
     database_fragment_prefilter        = TRUE,
+    eid_candidate_limit_per_class       = eid_candidate_limit_per_class,
     hydroxyl_position_mode             = "curated",
     lipid_bond_rules                   = lipid_bond_rules
   )

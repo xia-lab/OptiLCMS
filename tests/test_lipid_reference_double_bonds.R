@@ -45,6 +45,95 @@ mset@MSnResults <- list(
   LipidDBMatchRes = list(candidates)
 )
 local({
+  target <- "TG 18:3(9,12,15)/18:4(6,9,12,15)/18:4(6,9,12,15)"
+  decoy <- "TG 8:0/8:0/38:11(5,8,11,14,17,20,23,26,29,32,35)"
+  original <- test_env$.lipid_candidate_hypotheses
+  on.exit({ test_env$.lipid_candidate_hypotheses <- original }, add = TRUE)
+  test_env$.lipid_candidate_hypotheses <- function(name, ...) {
+    if (name == "TG 54:11") c(decoy, target) else NA_character_
+  }
+  tg_mset <- mset
+  tg_candidates <- candidates[1:2, , drop = FALSE]
+  tg_candidates$Name[1L] <- tg_candidates$AbbreName[1L] <- "TG 54:11"
+  tg_candidates$CompoundClass[1L] <- "TG"
+  generator <- get("generate_eid_lipid_spectrum", envir = asNamespace("OptiLCMS"))
+  spectrum <- generator(list(Name = target, Mass = 799), "[M+H]+")$Spectrum
+  measured <- as.matrix(spectrum[, c("Mass", "Intensity")])
+  precursor <- which.min(abs(measured[, 1L] - 800))
+  tg_candidates$MS2Peaks <- I(list(measured[precursor, , drop = FALSE], measured[1:2, , drop = FALSE]))
+  tg_mset@MSnResults$LipidDBMatchRes <- list(tg_candidates)
+  tg_mset@MSnResults$Concensus_spec[[2L]][[1L]][[1L]] <- measured
+  parameter <- list(CollisionType = "EID", database_fragment_prefilter = TRUE,
+                    eid_candidate_limit_per_class = 1L)
+  result <- suppressWarnings(test_env$PerformLipidsAnalysis(
+    tg_mset, database_path, top_n = 10L, parameter = parameter, source_type = "GeneratedLipid"))
+  hits <- result@MSnResults$LipidTopHits$GeneratedDoubleBondHypothesis
+  feature <- result@MSnResults$LipidMatchRes[[1L]]
+  stats <- feature$EidTgShortlist
+  stopifnot(identical(hits[!is.na(hits)], target), sum(is.na(hits)) == 1L,
+            stats$CandidatesBefore == 2L, stats$CandidatesFiltered == 1L,
+            stats$RetainedWithEvidence == 1L,
+            feature$DatabaseFragmentPrefilter$GeneratedEidTgBypassed == 2L)
+  result <- suppressWarnings(test_env$PerformLipidsAnalysis(
+    tg_mset, database_path, top_n = 1L, parameter = parameter, source_type = "GeneratedLipid"))
+  best_tg <- result@MSnResults$LipidMatchRes[[1L]]$EidTgBestHit
+  stopifnot(is.na(result@MSnResults$LipidTopHits$GeneratedDoubleBondHypothesis),
+            identical(best_tg$GeneratedDoubleBondHypothesis, target), best_tg$Rank == 2L)
+  parameter$eid_candidate_limit_per_class <- Inf
+  result <- test_env$PerformLipidsAnalysis(
+    tg_mset, database_path, top_n = 10L, parameter = parameter, source_type = "GeneratedLipid")
+  hits <- result@MSnResults$LipidTopHits$GeneratedDoubleBondHypothesis
+  stopifnot(setequal(hits[!is.na(hits)], c(decoy, target)),
+            is.null(result@MSnResults$LipidMatchRes[[1L]]$EidTgShortlist))
+})
+local({
+  classes <- c("PC", "PE")
+  targets <- paste(classes, "16:0/20:2(11,14)")
+  decoys <- paste(classes, "10:0/26:2(17,20)")
+  original <- test_env$.lipid_candidate_hypotheses
+  on.exit({ test_env$.lipid_candidate_hypotheses <- original }, add = TRUE)
+  test_env$.lipid_candidate_hypotheses <- function(name, ...) {
+    j <- match(name, paste(classes, "36:2"))
+    if (is.na(j)) NA_character_ else c(decoys[j], targets[j])
+  }
+  class_mset <- mset
+  class_candidates <- candidates[1:3, , drop = FALSE]
+  class_candidates$Name[1:2] <- class_candidates$AbbreName[1:2] <- paste(classes, "36:2")
+  class_candidates$CompoundClass[1:2] <- classes
+  generator <- get("generate_eid_lipid_spectrum", envir = asNamespace("OptiLCMS"))
+  measured <- do.call(rbind, lapply(targets, function(name) {
+    spectrum <- generator(list(Name = name, Mass = 799), "[M+H]+")$Spectrum
+    as.matrix(spectrum[, c("Mass", "Intensity")])
+  }))
+  precursor <- which.min(abs(measured[, 1L] - 800))
+  class_candidates$MS2Peaks <- I(list(measured[precursor, , drop = FALSE],
+                                     measured[precursor, , drop = FALSE],
+                                     measured[1:2, , drop = FALSE]))
+  class_mset@MSnResults$LipidDBMatchRes <- list(class_candidates)
+  class_mset@MSnResults$Concensus_spec[[2L]][[1L]][[1L]] <- measured
+  parameter <- list(CollisionType = "EID", database_fragment_prefilter = TRUE,
+                    eid_candidate_limit_per_class = 1L)
+  run <- function() suppressWarnings(test_env$PerformLipidsAnalysis(
+    class_mset, database_path, top_n = 10L, parameter = parameter, source_type = "GeneratedLipid"))
+  result <- run()
+  hits <- result@MSnResults$LipidTopHits$GeneratedDoubleBondHypothesis
+  detail <- result@MSnResults$LipidMatchRes[[1L]]
+  stopifnot(setequal(hits[!is.na(hits)], targets), sum(is.na(hits)) == 1L,
+            setequal(names(detail$EidClassShortlist), classes),
+            all(vapply(detail$EidClassShortlist, function(x) x$CandidatesRetained == 1L, logical(1L))),
+            detail$DatabaseFragmentPrefilter$GeneratedEidClassBypassed == 4L)
+  parameter$database_fragment_prefilter <- FALSE
+  parameter$eid_candidate_limit_per_class <- Inf
+  result <- run()
+  stopifnot(all(c(targets, decoys) %in% result@MSnResults$LipidTopHits$GeneratedDoubleBondHypothesis),
+            is.null(result@MSnResults$LipidMatchRes[[1L]]$EidClassShortlist))
+  parameter$CollisionType <- "OAD"
+  parameter$eid_candidate_limit_per_class <- 1L
+  result <- run()
+  stopifnot(all(c(targets, decoys) %in% result@MSnResults$LipidTopHits$GeneratedDoubleBondHypothesis),
+            is.null(result@MSnResults$LipidMatchRes[[1L]]$EidClassShortlist))
+})
+local({
   new_parameter <- get("new_ms_ref_search_parameter", asNamespace("OptiLCMS"))
   stopifnot(identical(new_parameter()$lipid_bond_rules, "mammalian"),
             identical(new_parameter(lipid_bond_rules = "plant")$lipid_bond_rules, "plant"))
