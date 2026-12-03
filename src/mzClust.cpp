@@ -1,5 +1,6 @@
 #include <Rcpp.h>
 #include <vector>
+#include <array>
 #include <cfloat>
 #include <cmath>
 
