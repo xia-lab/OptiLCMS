@@ -70,12 +70,18 @@
   mass
 }
 .eid_sg_peak <- function(mz, intensity, comment, type = "none") {
-  data.frame(Mass = as.numeric(mz), Intensity = as.numeric(intensity),
-             Comment = as.character(comment), SpectrumComment = as.character(type),
-             stringsAsFactors = FALSE)
+  n <- length(mz)
+  structure(list(Mass = as.numeric(mz), Intensity = as.numeric(intensity),
+                 Comment = as.character(comment), SpectrumComment = as.character(type)),
+            class = "data.frame", row.names = .set_row_names(n))
 }
 .eid_sg_add <- function(peaks, mz, intensity, comment, type = "none") {
-  rbind(peaks, .eid_sg_peak(mz, intensity, comment, type))
+  new <- .eid_sg_peak(mz, intensity, comment, type)
+  if (!is.data.frame(peaks) || !length(peaks) || !nrow(peaks)) return(new)
+  structure(list(Mass = c(peaks$Mass, new$Mass), Intensity = c(peaks$Intensity, new$Intensity),
+                 Comment = c(peaks$Comment, new$Comment),
+                 SpectrumComment = c(peaks$SpectrumComment, new$SpectrumComment)),
+            class = "data.frame", row.names = .set_row_names(nrow(peaks) + 1L))
 }
 .eid_sg_parse_chains <- function(lipid) {
   name <- as.character(.eid_sg_field(lipid, c("Name", "name"), ""))[1L]
@@ -204,7 +210,10 @@
   diffs <- cumsum(diffs)
   chain_loss <- mass - (.eid_sg_chain_mass(chain) - .eid_sg_h + (1 + oxidation) * .eid_sg_o) -
     (nl_mass - .eid_sg_o + 2 * .eid_sg_h)
-  result <- vector("list", 3L * (carbon - 1L))
+  n_peak <- 3L * (carbon - 1L)
+  r_mz <- numeric(n_peak); r_int <- numeric(n_peak)
+  r_com <- character(n_peak); r_flag <- character(n_peak)
+  chain_label <- .eid_sg_chain_label(chain)
   for (i in seq_len(carbon - 1L) - 1L) {
     factors <- c(0.5, 1, 0.05)
     flags <- rep("doublebond", 3L)
@@ -225,15 +234,13 @@
     if (i == 2L) factors <- if (1L %in% positions) c(0.5, 2.5, 0) else c(2, 0.75, 0.5)
     if (i == 1L) factors <- c(0.5, 1.5, 2)
     suffix <- if (length(positions) >= 3L) "_p3" else ""
-    for (j in seq_len(3L)) {
-      result[[3L * i + j]] <- .eid_sg_peak(
-        .eid_sg_ion_mz(chain_loss + diffs[i + 1L] + (j - 2L) * .eid_sg_h, adduct),
-        abundance * factors[j],
-        paste0(.eid_sg_chain_label(chain), " C", i + 1L,
-               c("-H", "", "+H")[j], suffix), flags[j])
-    }
+    idx <- 3L * i + 1:3
+    r_mz[idx] <- .eid_sg_ion_mz(chain_loss + diffs[i + 1L] + (-1:1) * .eid_sg_h, adduct)
+    r_int[idx] <- abundance * factors
+    r_com[idx] <- paste0(chain_label, " C", i + 1L, c("-H", "", "+H"), suffix)
+    r_flag[idx] <- flags
   }
-  do.call(rbind, result)
+  .eid_sg_peak(r_mz, r_int, r_com, r_flag)
 }
 
 .eid_sg_sphingo_ladder <- function(mass, chain, adduct, nl_mass, abundance) {
@@ -255,7 +262,10 @@
   diffs[3L:carbon] <- cumsum(diffs[3L:carbon])
   chain_loss <- mass - .eid_sg_typed_chain_mass(chain) - nl_mass +
     .eid_sg_mass(nitrogen = 1) + 24 + .eid_sg_o + 5 * .eid_sg_h
-  result <- vector("list", 3L * (carbon - 3L))
+  n_peak <- 3L * (carbon - 3L)
+  r_mz <- numeric(n_peak); r_int <- numeric(n_peak)
+  r_com <- character(n_peak); r_flag <- character(n_peak)
+  chain_label <- .eid_sg_chain_label(chain)
   for (i in seq.int(2L, carbon - 2L)) {
     factors <- c(0.5, 1, 0.2)
     flag <- "doublebond"
@@ -270,14 +280,13 @@
       factors <- c(4, 1, 0.2)
       flag <- "doublebond,doublebond_high"
     }
-    for (j in seq_len(3L)) {
-      result[[3L * (i - 2L) + j]] <- .eid_sg_peak(
-        .eid_sg_ion_mz(chain_loss + diffs[i + 1L] + (j - 2L) * .eid_sg_h, adduct),
-        abundance * factors[j], paste0(.eid_sg_chain_label(chain), " sphingo C", i + 1L,
-                                        c("-H", "", "+H")[j]), flag)
-    }
+    idx <- 3L * (i - 2L) + 1:3
+    r_mz[idx] <- .eid_sg_ion_mz(chain_loss + diffs[i + 1L] + (-1:1) * .eid_sg_h, adduct)
+    r_int[idx] <- abundance * factors
+    r_com[idx] <- paste0(chain_label, " sphingo C", i + 1L, c("-H", "", "+H"))
+    r_flag[idx] <- flag
   }
-  do.call(rbind, result)
+  .eid_sg_peak(r_mz, r_int, r_com, r_flag)
 }
 
 .eid_sg_specific <- function(mass, chain, adduct, nl_mass, intensity) {
@@ -1429,15 +1438,17 @@
 }
 .eid_sg_reference <- function(lipid, mass, class, adduct, peaks, molecule = NULL) {
   if (!nrow(peaks)) peaks <- .eid_sg_peak(.eid_sg_ion_mz(mass, adduct), 999, "Precursor", "precursor")
-  groups <- split(seq_len(nrow(peaks)), match(round(peaks$Mass, 8), unique(round(peaks$Mass, 8))))
-  peaks <- do.call(rbind, lapply(groups, function(index) {
-    peak <- peaks[index[1L], , drop = FALSE]
-    peak$Intensity <- sum(peaks$Intensity[index])
-    peak$Comment <- paste(unique(peaks$Comment[index]), collapse = ", ")
-    flags <- unlist(strsplit(peaks$SpectrumComment[index], ",", fixed = TRUE), use.names = FALSE)
-    peak$SpectrumComment <- paste(unique(flags), collapse = ",")
-    peak
-  }))
+  key <- match(round(peaks$Mass, 8), unique(round(peaks$Mass, 8)))
+  groups <- split(seq_len(nrow(peaks)), key)
+  first <- vapply(groups, `[`, 1L, 1L)
+  merged <- peaks[first, , drop = FALSE]
+  merged$Intensity <- vapply(groups, function(i) sum(peaks$Intensity[i]), 0)
+  merged$Comment <- vapply(groups, function(i) paste(unique(peaks$Comment[i]), collapse = ", "), "")
+  merged$SpectrumComment <- vapply(groups, function(i) {
+    paste(unique(unlist(strsplit(peaks$SpectrumComment[i], ",", fixed = TRUE), use.names = FALSE)), collapse = ",")
+  }, "")
+  rownames(merged) <- names(groups)
+  peaks <- merged
   peaks <- peaks[order(peaks$Mass), , drop = FALSE]
   name <- as.character(.eid_sg_field(lipid, c("Name", "name"), ""))[1L]
   list(Name = name, PrecursorMz = .eid_sg_ion_mz(mass, adduct), Mz = .eid_sg_ion_mz(mass, adduct),

@@ -873,7 +873,7 @@ PerformLipidsAnalysis <- function(
     )
     if (collision_type == "EIEIO") {
       candidate_class <- if (!is.null(candidate$CompoundClass)) as.character(candidate$CompoundClass[[1L]]) else ""
-      eieio_classes <- if (exists(".eieio_sg_registered_classes", mode = "variable", inherits = TRUE)) {
+      eieio_classes <- if (exists(".eieio_sg_registered_classes", mode = "any", inherits = TRUE)) {
         get(".eieio_sg_registered_classes", mode = "any", inherits = TRUE)
       } else {
         character()
@@ -914,6 +914,16 @@ PerformLipidsAnalysis <- function(
           }
         ),
         warning = function(w) generation_warned <<- TRUE
+      )
+    }
+    if (is.data.frame(generated)) {
+      # The EIEIO generator returns the peak table itself rather than a spectrum record.
+      generated <- list(
+        Spectrum = generated,
+        PrecursorMz = .eieio_sg_ion_mz(neutral_mass, adduct),
+        Name = lipid_name,
+        CompoundClass = if (!is.null(lipid$LipidClass)) lipid$LipidClass else reference$CompoundClass,
+        AdductIonName = adduct
       )
     }
     if (is.null(generated) || is.null(generated$Spectrum) ||

@@ -87,6 +87,28 @@
   grepl(paste0("(^|[,;|[:space:]])", flag, "([,;|[:space:]]|$)"), as.character(comment), perl = TRUE, ignore.case = TRUE)
 }
 
+.eid_comment_has_vec <- function(comments, flag) {
+  comments <- as.character(comments)
+  result <- logical(length(comments))
+  valid <- !is.na(comments)
+  if (!any(valid)) return(result)
+  flag_value <- switch(flag,
+    metaboliteclass = 0x4000L, acylchain = 0x8000L, doublebond = 0x10000L,
+    snposition = 0x20000L, doublebond_high = 0x40000L, doublebond_low = 0x80000L,
+    NA_integer_)
+  numeric_comment <- suppressWarnings(as.numeric(comments))
+  is_numeric <- valid & !is.na(numeric_comment) & !is.na(flag_value)
+  if (any(is_numeric)) {
+    result[is_numeric] <- bitwAnd(as.integer(numeric_comment[is_numeric]), flag_value) != 0L
+  }
+  text <- valid & !is_numeric
+  if (any(text)) {
+    result[text] <- grepl(paste0("(^|[,;|[:space:]])", flag, "([,;|[:space:]]|$)"),
+                          comments[text], perl = TRUE, ignore.case = TRUE)
+  }
+  result
+}
+
 .eid_get_matched_peaks <- function(scan, reference, tolerance, mz_begin, mz_end) {
   exp_peaks <- .eid_peak_rows(scan$Spectrum)
   ref_peaks <- .eid_peak_rows(reference$Spectrum)
@@ -96,17 +118,23 @@
   ref_peaks <- ref_peaks[ref_peaks$Mass >= mz_begin & ref_peaks$Mass <= mz_end, , drop = FALSE]
   if (nrow(ref_peaks) == 0L) return(ref_peaks)
   out <- ref_peaks
-  out$Resolution <- 0
-  out$OriginalIntensity <- 0
-  out$IsMatched <- FALSE
-  for (i in seq_len(nrow(out))) {
-    index <- which(abs(exp_peaks$Mass - out$Mass[i]) < tolerance)
+  n_ref <- nrow(out)
+  resolution <- numeric(n_ref)
+  original <- numeric(n_ref)
+  matched <- logical(n_ref)
+  exp_mass <- exp_peaks$Mass
+  ref_mass <- out$Mass
+  for (i in seq_len(n_ref)) {
+    index <- which(abs(exp_mass - ref_mass[i]) < tolerance)
     if (length(index) > 0L) {
-      out$Resolution[i] <- sum(exp_peaks$Intensity[index], na.rm = TRUE)
-      out$OriginalIntensity[i] <- sum(exp_peaks$Charge[index], na.rm = TRUE)
-      out$IsMatched[i] <- TRUE
+      resolution[i] <- sum(exp_peaks$Intensity[index], na.rm = TRUE)
+      original[i] <- sum(exp_peaks$Charge[index], na.rm = TRUE)
+      matched[i] <- TRUE
     }
   }
+  out$Resolution <- resolution
+  out$OriginalIntensity <- original
+  out$IsMatched <- matched
   out
 }
 
@@ -124,12 +152,12 @@
   empty <- list(ClassIonsDetected = 0L, ChainIonsDetected = 0L, PositionIonsDetected = 0L, DoubleBondIonsDetected = 0L, IsClassIonsExisted = FALSE, IsChainIonsExisted = FALSE, IsPositionIonsExisted = FALSE, IsDoubleBondIonsExisted = FALSE, TotalScore = 0, TotalMatchedIonCount = 0)
   if (nrow(matched) == 0L) return(empty)
 
-  classify <- function(flag) vapply(matched$SpectrumComment, .eid_comment_has, logical(1L), flag = flag)
+  classify <- function(flag) .eid_comment_has_vec(matched$SpectrumComment, flag)
   classions <- matched[classify("metaboliteclass"), , drop = FALSE]
   chainions <- matched[classify("acylchain"), , drop = FALSE]
   positionions <- matched[classify("snposition"), , drop = FALSE]
   dbions <- matched[classify("doublebond"), , drop = FALSE]
-  dbhigh <- dbions[vapply(dbions$SpectrumComment, .eid_comment_has, logical(1L), flag = "doublebond_high"), , drop = FALSE]
+  dbhigh <- dbions[.eid_comment_has_vec(dbions$SpectrumComment, "doublebond_high"), , drop = FALSE]
 
   class_detected <- sum(classions$IsMatched)
   chain_detected <- sum(chainions$IsMatched)
@@ -143,8 +171,8 @@
   db_percent <- db_detected / (nrow(dbions) + 1e-10)
   db_high_exists <- nrow(dbhigh) == sum(dbhigh$IsMatched)
   is_db <- db_high_exists && db_percent > doublebond_cutoff
-  high <- db_matched[vapply(db_matched$SpectrumComment, .eid_comment_has, logical(1L), flag = "doublebond_high"), , drop = FALSE]
-  low <- db_matched[vapply(db_matched$SpectrumComment, .eid_comment_has, logical(1L), flag = "doublebond_low"), , drop = FALSE]
+  high <- db_matched[.eid_comment_has_vec(db_matched$SpectrumComment, "doublebond_high"), , drop = FALSE]
+  low <- db_matched[.eid_comment_has_vec(db_matched$SpectrumComment, "doublebond_low"), , drop = FALSE]
   high_average <- if (nrow(high) > 0L) mean(high$Resolution) else 0
   low_average <- if (nrow(low) > 0L) mean(low$Resolution) else 0
   high_low_bonus <- if (high_average > low_average * 1.5) 0.5 else 0
