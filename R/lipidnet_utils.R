@@ -3559,9 +3559,11 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
                ((note %in% neg_MS2_library_external_id) & (node_id %in% c(both_count, neg_count)))) %>%
       filter(contain_msr_MS2, contain_lib_MS2)
     
+    if (!nrow(StructureSet_df_MS2)) return(NULL)
+
     fwd_dp = rev_dp = rep(0, nrow(StructureSet_df_MS2))
     
-    for(i in 1:nrow(StructureSet_df_MS2)){
+    for (i in seq_len(nrow(StructureSet_df_MS2))) {
       
       H_mass = 1.007825032
       e_mass = 0.000548579
@@ -4359,8 +4361,10 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
       filter(category == "Biotransform") %>% 
       filter(node1 %in% node_MS2, node2 %in% node_MS2)
     
+    if (!nrow(ilp_edges_MS2_similarity)) return(NULL)
+
     fwd_dp = rev_dp = rep(0, nrow(ilp_edges_MS2_similarity))
-    for(i in 1:nrow(ilp_edges_MS2_similarity)){
+    for (i in seq_len(nrow(ilp_edges_MS2_similarity))) {
       
       node1 = ilp_edges_MS2_similarity$node1[i]
       node2 = ilp_edges_MS2_similarity$node2[i]
@@ -4371,6 +4375,7 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
       mz = sapply(NodeSet, get_mz)
       mz1 = mz[node1]
       mz2 = mz[node2]
+      if (!is.finite(mz1) || !is.finite(mz2)) next
       if(abs(mz1 - mz2) < max(absTol, mz2*ppmTol)){
         temp_mz_parent = (mz1 + mz2)/2
       } else {
