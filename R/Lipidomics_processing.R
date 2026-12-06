@@ -1133,7 +1133,7 @@ PerformLipidsAnalysis <- function(
     }
 
     if (nrow(candidates) == 0) {
-      cat("\n")
+      if (expand_isomers) cat("\n")
       lipid_match_res[[i]] <- list(
         FeatureIndex = idx0,
         CandidateCount = 0L,
@@ -1474,7 +1474,7 @@ PerformLipidsAnalysis <- function(
       }
       candidates <- candidates[keep, , drop = FALSE]
     }
-    cat(crayon::green(paste0(" ", nrow(candidates), " candidates have been prepared to predict and score.\n")))
+    if (expand_isomers) cat(crayon::green(paste0(" ", nrow(candidates), " candidates have been prepared to predict and score.\n")))
     if (seed_only) {
       chunks <- list(seed_results)
     } else if (ncore == 1L || nrow(candidates) <= 1L) {

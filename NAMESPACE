@@ -84,8 +84,10 @@ import(progress)
 import(scales)
 import(tools)
 import(utils)
-importFrom(Cairo,Cairo)
-importFrom(Cairo,CairoFonts)
+importFrom(Cairo,
+  Cairo,
+  CairoFonts
+)
 importFrom(Hmisc,rcorr)
 importFrom(MSnbase,filterMz)
 importFrom(RBGL,highlyConnSG)
@@ -95,56 +97,68 @@ importFrom(cluster,clusGap)
 importFrom(data.table,fwrite)
 importFrom(entropy,KL.empirical)
 importFrom(ggrepel,geom_text_repel)
-importFrom(grDevices,boxplot.stats)
-importFrom(grDevices,col2rgb)
-importFrom(grDevices,colorRampPalette)
-importFrom(grDevices,dev.off)
+importFrom(grDevices,
+  boxplot.stats,
+  col2rgb,
+  colorRampPalette,
+  dev.off
+)
 importFrom(graph,ftM2graphNEL)
-importFrom(graphics,boxplot)
-importFrom(graphics,grid)
-importFrom(graphics,legend)
-importFrom(graphics,par)
-importFrom(graphics,points)
+importFrom(graphics,
+  boxplot,
+  grid,
+  legend,
+  par,
+  points
+)
 importFrom(grid,viewport)
 importFrom(lattice,cloud)
 importFrom(parallel,clusterExport)
-importFrom(rsm,ccd)
-importFrom(rsm,decode.data)
-importFrom(rsm,rsm)
-importFrom(stats,approx)
-importFrom(stats,approxfun)
-importFrom(stats,as.formula)
-importFrom(stats,convolve)
-importFrom(stats,cor)
-importFrom(stats,cor.test)
-importFrom(stats,cutree)
-importFrom(stats,density)
-importFrom(stats,deriv3)
-importFrom(stats,dist)
-importFrom(stats,dnorm)
-importFrom(stats,fft)
-importFrom(stats,fitted)
-importFrom(stats,getInitial)
-importFrom(stats,hclust)
-importFrom(stats,kmeans)
-importFrom(stats,lm)
-importFrom(stats,loess)
-importFrom(stats,lsfit)
-importFrom(stats,median)
-importFrom(stats,model.weights)
-importFrom(stats,na.omit)
-importFrom(stats,nextn)
-importFrom(stats,nls)
-importFrom(stats,prcomp)
-importFrom(stats,predict)
-importFrom(stats,sd)
-importFrom(stats,setNames)
-importFrom(stats,smooth.spline)
-importFrom(stats,stepfun)
-importFrom(stats,var)
-importFrom(stats,weighted.mean)
-importFrom(tools,file_ext)
-importFrom(tools,file_path_as_absolute)
-importFrom(utils,head)
-importFrom(utils,tail)
+importFrom(rsm,
+  ccd,
+  decode.data,
+  rsm
+)
+importFrom(stats,
+  approx,
+  approxfun,
+  as.formula,
+  convolve,
+  cor,
+  cor.test,
+  cutree,
+  density,
+  deriv3,
+  dist,
+  dnorm,
+  fft,
+  fitted,
+  getInitial,
+  hclust,
+  kmeans,
+  lm,
+  loess,
+  lsfit,
+  median,
+  model.weights,
+  na.omit,
+  nextn,
+  nls,
+  prcomp,
+  predict,
+  sd,
+  setNames,
+  smooth.spline,
+  stepfun,
+  var,
+  weighted.mean
+)
+importFrom(tools,
+  file_ext,
+  file_path_as_absolute
+)
+importFrom(utils,
+  head,
+  tail
+)
 useDynLib(OptiLCMS, .registration=TRUE)
