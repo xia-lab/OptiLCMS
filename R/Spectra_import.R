@@ -88,7 +88,7 @@ ImportRawMSData <-
     
     #Initialize a new mSet if missing
     if(missing(mSet) & !.on.public.web()){
-      message("No initialized mSet found, will initialize one automatically !")
+      message("mSet object has been initialized.")
       mSet <- new("mSet")
     } else if(is.null(mSet) & !.on.public.web()){
       message("Not a real initialized mSet found, will re-initialize one automatically !")
