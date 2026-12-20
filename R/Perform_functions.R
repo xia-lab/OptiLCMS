@@ -474,7 +474,7 @@ SetAnnotationParam <-
       }
       
       
-      annParams$polarity <- peakParams$polarity
+      annParams$polarity <- if(missing(polarity)) peakParams$polarity else polarity   # a polarity the plan states is the run's: it was dropped for the saved default, "negative"
       annParams$perf.whm <- peakParams$perc_fwhm
       annParams$mz.abs.iso <- peakParams$mz_abs_iso
       annParams$max.charge <- peakParams$max_charge
@@ -1729,82 +1729,7 @@ FormatPeakList <-
     if(.on.public.web()){
       # remove isotopes and adducts directly
       
-      if (annParams$polarity == "positive") {
-        isotopes_idx <- grepl("\\[M\\]\\+", camera_ma$isotopes)
-        camera_isotopes <-
-          camera_ma[isotopes_idx, ]
-        adducts_idx <- grepl("\\[M\\+H\\]\\+", camera_ma$adduct)
-        camera_adducts <-
-          camera_ma[adducts_idx, ]
-        
-        idx1 <- unique(c(which(isotopes_idx), which(adducts_idx)))
-        pc_grp_idx1 <- camera_output$pcgroup[idx1]
-        
-        parent_ion_idx <- which(camera_ma$isotopes == "" &
-                             camera_ma$adduct == "")
-        pc_grp_parent_ion_idx <- camera_output$pcgroup[parent_ion_idx]
-        
-        parent_ion_idx <- parent_ion_idx[!(pc_grp_parent_ion_idx %in% pc_grp_idx1)]
-        
-        camera_feats <-
-          camera_ma[parent_ion_idx, ]
-        camera_feats_out <-
-          camera_output[parent_ion_idx, ]
-        
-        unique_pc_idx <- unique(camera_feats_out$pcgroup)
-        unique_pc_inx <- vapply(unique_pc_idx, function(x){
-          uid <- which(camera_feats_out$pcgroup == x)
-          if(length(uid)==1){
-            return(uid)
-          } else {
-            uuid <- findMostAbundantFeature(camera_feats_out[uid, ])
-            return(uid[uuid])
-          }
-        }, FUN.VALUE = integer(1L))
-        camera_feats_done <- camera_feats[unique_pc_inx, ]
-        
-        unique_feats <-
-          unique(rbind(camera_isotopes, camera_adducts, camera_feats_done))
-        
-      } else{
-        # negative polarity
-        isotopes_idx <- grepl("\\[M\\]\\-", camera_ma$isotopes)
-        camera_isotopes <-
-          camera_ma[isotopes_idx, ]
-        adducts_idx <- grepl("\\[M\\-H\\]\\-", camera_ma$adduct)
-        camera_adducts <-
-          camera_ma[adducts_idx, ]
-        
-        idx1 <- unique(c(which(isotopes_idx), which(adducts_idx)))
-        pc_grp_idx1 <- camera_ma$pcgroup[idx1]
-        
-        parent_ion_idx <- which(camera_ma$isotopes == "" &
-                                  camera_ma$adduct == "")
-        pc_grp_parent_ion_idx <- camera_ma$pcgroup[parent_ion_idx]
-        
-        parent_ion_idx <- parent_ion_idx[!(pc_grp_parent_ion_idx %in% pc_grp_idx1)]
-        
-        camera_feats <-
-          camera_ma[parent_ion_idx, ]
-        camera_feats_out <-
-          camera_output[parent_ion_idx, ]
-        
-        unique_pc_idx <- unique(camera_feats_out$pcgroup)
-        unique_pc_inx <- vapply(unique_pc_idx, function(x){
-          uid <- which(camera_feats_out$pcgroup == x)
-          if(length(uid)==1){
-            return(uid)
-          } else {
-            uuid <- findMostAbundantFeature(camera_feats_out[uid, ])
-            return(uid[uuid])
-          }
-        }, FUN.VALUE = integer(1L))
-        camera_feats_done <- camera_feats[unique_pc_inx, ]
-        
-        unique_feats <-
-          unique(rbind(camera_isotopes, camera_adducts, camera_feats_done))
-        
-      }
+      unique_feats <- unique(camera_ma[.one_feature_per_compound(camera_output, annParams$polarity), ]);
       
       unique_feats <- unique_feats[order(unique_feats[, 1]), ];
       
@@ -1902,6 +1827,25 @@ FormatPeakList <-
     
     return(mSet)
   }
+
+# THE ROWS OF THE CLEANED TABLE, one feature per compound: in each group of features that CAMERA puts together (pcgroup), the monoisotopic peaks and the
+# protonated (positive mode) or deprotonated (negative mode) ions; a group with none of them is represented by its most abundant peak that is no heavier isotope,
+# so no compound is lost. Negative mode read the groups from a table without that column, and kept the labelled ions alone: 353 features of 4,519 where the groups
+# hold 2,156 compounds (DIA plasma example, 20 Dec 2026); a group seen only as another adduct ([M+Na]+) was lost in both modes.
+.one_feature_per_compound <- function(camera_output, polarity){
+  txt <- function(x){ x <- as.character(x); x[is.na(x)] <- ""; x }
+  iso <- txt(camera_output$isotopes); add <- txt(camera_output$adduct); grp <- txt(camera_output$pcgroup)
+  sign <- if(identical(as.character(polarity), "positive")) "\\+" else "-"
+  mono <- grepl(paste0("\\[M\\][0-9]*", sign), iso)
+  ion <- grepl(if(sign == "-") "\\[M-H\\]-" else "\\[M\\+H\\]\\+", add)
+  kept <- which(mono | ion)
+  rest <- which(!(grp %in% grp[kept]) & (iso == "" | mono))
+  best <- vapply(split(rest, factor(grp[rest], unique(grp[rest]))), function(i){
+    top <- if(length(i) > 1L) findMostAbundantFeature(camera_output[i, ]) else 1L
+    i[if(length(top)) top else 1L]
+  }, FUN.VALUE = integer(1L), USE.NAMES = FALSE)
+  c(kept, best)
+}
 
 findMostAbundantFeature <- function(ft){
   idx <- which(colnames(ft) %in% c("mz", "mzmin", "mzmax", "rt", "rtmin", "rtmax", "isotopes", "adduct", "pcgroup"))
@@ -2028,6 +1972,8 @@ PerformMassMatching <- function(mSet = NA) {
                          lib.loc=.libPaths());
   hmdb <- readRDS(file = libPath);
   hmdb <- hmdb[!is.na(hmdb$mono_weight),]
+  # the neutral mass of an ion: charge x m/z, the protons added back (negative mode) or taken off (positive mode), and the 13C of its isotope peak taken off
+  proton <- if(mSet@peakAnnotation[["AnnotateObject"]][["polarity"]] == "negative") 1.007276 else -1.007276;
   ### running matching
   res <- sapply(seq(nrow(mSet@peakAnnotation[["AnnotateObject"]][["groupInfo"]])),
          FUN = function(x) {
@@ -2039,7 +1985,7 @@ PerformMassMatching <- function(mSet = NA) {
            if(isoAnnotated) {
              chargeVal <- mSet@peakAnnotation[["AnnotateObject"]][["isotopes"]][[x]]$charge;
              isoVal <- mSet@peakAnnotation[["AnnotateObject"]][["isotopes"]][[x]]$iso;
-             thismz1 <- thismz0*chargeVal - isoVal*1.007825;
+             thismz1 <- (thismz0 + proton)*chargeVal - isoVal*1.003355;
            }
            
            if(addAnnotated) {
@@ -2050,11 +1996,7 @@ PerformMassMatching <- function(mSet = NA) {
            }
            
            if(!isoAnnotated & !addAnnotated){
-             if(mSet@peakAnnotation[["AnnotateObject"]][["polarity"]] == "negative"){
-               thismz3 <- thismz0 + 1.007825;
-             } else {
-               thismz3 <- thismz0 - 1.007825;
-             }
+             thismz3 <- thismz0 + proton;
            }
            
            thismz <- c(thismz1, thismz2, thismz3)
@@ -2521,13 +2463,15 @@ PerformAsariResultsFormating <- function(minFrac = 0.7){
   })
   
   all_cmpds <- ftab_annotation$matched_DB_shorts
+  # "(id$name;id$name), (id$name)": only the list's own brackets come off. A name keeps its: "PC(14:0/22:5)" had become "PC14:0/22:5", and "(R)-Byakangelicin" "R-Byakangelicin"
+  .outer_brackets_off <- function(v) { v[1L] <- sub("^\\(", "", v[1L]); n <- length(v); v[n] <- sub("\\)$", "", v[n]); v }
   all_cmpd <- sapply(all_cmpds, function(x){
     if(is.na(x)){return("")}
     res <- strsplit(x, "\\), \\(")
     if(length(res[[1]]) == 0){
       return("")
     } else {
-      res <- gsub("\\(|\\)", "", res[[1]])
+      res <- .outer_brackets_off(res[[1]])
       res2 <- lapply(res, FUN = function(y){
         w <- strsplit(y, ";")[[1]]
         strsplit(w, "\\$")
@@ -2559,7 +2503,7 @@ PerformAsariResultsFormating <- function(minFrac = 0.7){
     if(length(res[[1]]) == 0){
       return("")
     } else {
-      res <- gsub("\\(|\\)", "", res[[1]])
+      res <- .outer_brackets_off(res[[1]])
       res2 <- lapply(res, FUN = function(y){
         w <- strsplit(y, ";")[[1]]
         strsplit(w, "\\$")
@@ -2613,7 +2557,7 @@ PerformAsariResultsFormating <- function(minFrac = 0.7){
     if(length(resx[[1]]) == 0){
       
     } else {
-      resx <- gsub("\\(|\\)", "", resx[[1]])
+      resx <- .outer_brackets_off(resx[[1]])
       res2cmpd <- lapply(resx, FUN = function(y){
         w <- strsplit(y, ";")[[1]]
         strsplit(w, "\\$")
@@ -2640,7 +2584,7 @@ PerformAsariResultsFormating <- function(minFrac = 0.7){
     if(length(resy[[1]]) == 0){
       
     } else {
-      resy <- gsub("\\(|\\)", "", resy[[1]])
+      resy <- .outer_brackets_off(resy[[1]])
       res2hmdb <- lapply(resy, FUN = function(y){
         w <- strsplit(y, ";")[[1]]
         strsplit(w, "\\$")
@@ -2680,10 +2624,12 @@ PerformAsariResultsFormating <- function(minFrac = 0.7){
   allGroups -> groups
   
   min.val <- min(abs(data[data!=0]))/10;
+  # the coefficient of variation is of the intensities of the samples a feature was detected in, not of their logarithms
+  # (a feature varying 7% was said to vary 0.4%)
+  cvs <- round(apply(data, 1, FUN = function(x) { x <- as.numeric(x); CalCV(x[!is.na(x) & x > 0]) }),4)*100
   data<-apply(data, 2, LogNorm, min.val);
   
   sample_data_log <- data;
-  cvs <- round(apply(data, 1,FUN = CalCV),4)*100
   group_keep_idx <- groups != "QC" & !grepl("^blank$", groups, ignore.case = TRUE);
   lvls <- groups[group_keep_idx];
   sample_data_log <- sample_data_log[, group_keep_idx, drop = FALSE];
