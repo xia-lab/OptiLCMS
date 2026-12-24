@@ -41,6 +41,34 @@ SpectraDeconvCore <- function(idx, spectra_eics, ms1Peak, ScanNum, ms1PeakInfo, 
     .Call(`_OptiLCMS_SpectraDeconvCore`, idx, spectra_eics, ms1Peak, ScanNum, ms1PeakInfo, idx_apex_ms1, min_peakwidth, max_peakwidth, snthr)
 }
 
+asariDirectoryEntries <- function(directory) {
+    .Call(`_OptiLCMS_asariDirectoryEntries`, directory)
+}
+
+asariTracks <- function(spectra, ppm, threshold, height, minimum) {
+    .Call(`_OptiLCMS_asariTracks`, spectra, ppm, threshold, height, minimum)
+}
+
+asariGrid <- function(samples, params) {
+    .Call(`_OptiLCMS_asariGrid`, samples, params)
+}
+
+asariLandmarks <- function(traces, ids, scans, height) {
+    .Call(`_OptiLCMS_asariLandmarks`, traces, ids, scans, height)
+}
+
+asariLowess <- function(x, y, scans, frac, iterations) {
+    .Call(`_OptiLCMS_asariLowess`, x, y, scans, frac, iterations)
+}
+
+asariQuantify <- function(samples, grid, mapping, scans, params) {
+    .Call(`_OptiLCMS_asariQuantify`, samples, grid, mapping, scans, params)
+}
+
+asariDeconvolve <- function(features, patterns, ppm, seconds, proton, tracing, ratio) {
+    .Call(`_OptiLCMS_asariDeconvolve`, features, patterns, ppm, seconds, proton, tracing, ratio)
+}
+
 #' @title Unweighted entropy similarity between two spectra
 #' @description Calculate the unweighted entropy similarity between two spectra
 #'

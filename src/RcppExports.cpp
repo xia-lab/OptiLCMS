@@ -177,6 +177,105 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// asariDirectoryEntries
+std::vector<std::string> asariDirectoryEntries(std::string directory);
+RcppExport SEXP _OptiLCMS_asariDirectoryEntries(SEXP directorySEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type directory(directorySEXP);
+    rcpp_result_gen = Rcpp::wrap(asariDirectoryEntries(directory));
+    return rcpp_result_gen;
+END_RCPP
+}
+// asariTracks
+List asariTracks(List spectra, double ppm, double threshold, double height, int minimum);
+RcppExport SEXP _OptiLCMS_asariTracks(SEXP spectraSEXP, SEXP ppmSEXP, SEXP thresholdSEXP, SEXP heightSEXP, SEXP minimumSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< List >::type spectra(spectraSEXP);
+    Rcpp::traits::input_parameter< double >::type ppm(ppmSEXP);
+    Rcpp::traits::input_parameter< double >::type threshold(thresholdSEXP);
+    Rcpp::traits::input_parameter< double >::type height(heightSEXP);
+    Rcpp::traits::input_parameter< int >::type minimum(minimumSEXP);
+    rcpp_result_gen = Rcpp::wrap(asariTracks(spectra, ppm, threshold, height, minimum));
+    return rcpp_result_gen;
+END_RCPP
+}
+// asariGrid
+List asariGrid(List samples, List params);
+RcppExport SEXP _OptiLCMS_asariGrid(SEXP samplesSEXP, SEXP paramsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< List >::type samples(samplesSEXP);
+    Rcpp::traits::input_parameter< List >::type params(paramsSEXP);
+    rcpp_result_gen = Rcpp::wrap(asariGrid(samples, params));
+    return rcpp_result_gen;
+END_RCPP
+}
+// asariLandmarks
+IntegerVector asariLandmarks(List traces, IntegerVector ids, int scans, double height);
+RcppExport SEXP _OptiLCMS_asariLandmarks(SEXP tracesSEXP, SEXP idsSEXP, SEXP scansSEXP, SEXP heightSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< List >::type traces(tracesSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type ids(idsSEXP);
+    Rcpp::traits::input_parameter< int >::type scans(scansSEXP);
+    Rcpp::traits::input_parameter< double >::type height(heightSEXP);
+    rcpp_result_gen = Rcpp::wrap(asariLandmarks(traces, ids, scans, height));
+    return rcpp_result_gen;
+END_RCPP
+}
+// asariLowess
+NumericVector asariLowess(NumericVector x, NumericVector y, int scans, double frac, int iterations);
+RcppExport SEXP _OptiLCMS_asariLowess(SEXP xSEXP, SEXP ySEXP, SEXP scansSEXP, SEXP fracSEXP, SEXP iterationsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericVector >::type x(xSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type y(ySEXP);
+    Rcpp::traits::input_parameter< int >::type scans(scansSEXP);
+    Rcpp::traits::input_parameter< double >::type frac(fracSEXP);
+    Rcpp::traits::input_parameter< int >::type iterations(iterationsSEXP);
+    rcpp_result_gen = Rcpp::wrap(asariLowess(x, y, scans, frac, iterations));
+    return rcpp_result_gen;
+END_RCPP
+}
+// asariQuantify
+List asariQuantify(List samples, IntegerMatrix grid, List mapping, int scans, List params);
+RcppExport SEXP _OptiLCMS_asariQuantify(SEXP samplesSEXP, SEXP gridSEXP, SEXP mappingSEXP, SEXP scansSEXP, SEXP paramsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< List >::type samples(samplesSEXP);
+    Rcpp::traits::input_parameter< IntegerMatrix >::type grid(gridSEXP);
+    Rcpp::traits::input_parameter< List >::type mapping(mappingSEXP);
+    Rcpp::traits::input_parameter< int >::type scans(scansSEXP);
+    Rcpp::traits::input_parameter< List >::type params(paramsSEXP);
+    rcpp_result_gen = Rcpp::wrap(asariQuantify(samples, grid, mapping, scans, params));
+    return rcpp_result_gen;
+END_RCPP
+}
+// asariDeconvolve
+Rcpp::List asariDeconvolve(Rcpp::DataFrame features, Rcpp::List patterns, double ppm, double seconds, double proton, bool tracing, bool ratio);
+RcppExport SEXP _OptiLCMS_asariDeconvolve(SEXP featuresSEXP, SEXP patternsSEXP, SEXP ppmSEXP, SEXP secondsSEXP, SEXP protonSEXP, SEXP tracingSEXP, SEXP ratioSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::DataFrame >::type features(featuresSEXP);
+    Rcpp::traits::input_parameter< Rcpp::List >::type patterns(patternsSEXP);
+    Rcpp::traits::input_parameter< double >::type ppm(ppmSEXP);
+    Rcpp::traits::input_parameter< double >::type seconds(secondsSEXP);
+    Rcpp::traits::input_parameter< double >::type proton(protonSEXP);
+    Rcpp::traits::input_parameter< bool >::type tracing(tracingSEXP);
+    Rcpp::traits::input_parameter< bool >::type ratio(ratioSEXP);
+    rcpp_result_gen = Rcpp::wrap(asariDeconvolve(features, patterns, ppm, seconds, proton, tracing, ratio));
+    return rcpp_result_gen;
+END_RCPP
+}
 // r_calculate_unweighted_entropy_similarity
 double r_calculate_unweighted_entropy_similarity(const Rcpp::NumericMatrix peaks_a, const Rcpp::NumericMatrix peaks_b, float ms2_tolerance_in_da, float ms2_tolerance_in_ppm, bool clean_spectra, float min_mz, float max_mz, float noise_threshold, int max_peak_num);
 RcppExport SEXP _OptiLCMS_r_calculate_unweighted_entropy_similarity(SEXP peaks_aSEXP, SEXP peaks_bSEXP, SEXP ms2_tolerance_in_daSEXP, SEXP ms2_tolerance_in_ppmSEXP, SEXP clean_spectraSEXP, SEXP min_mzSEXP, SEXP max_mzSEXP, SEXP noise_thresholdSEXP, SEXP max_peak_numSEXP) {
@@ -753,6 +852,13 @@ static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_PerformDIA_main", (DL_FUNC) &_OptiLCMS_PerformDIA_main, 11},
     {"_OptiLCMS_dia_feature_preparation", (DL_FUNC) &_OptiLCMS_dia_feature_preparation, 3},
     {"_OptiLCMS_SpectraDeconvCore", (DL_FUNC) &_OptiLCMS_SpectraDeconvCore, 9},
+    {"_OptiLCMS_asariDirectoryEntries", (DL_FUNC) &_OptiLCMS_asariDirectoryEntries, 1},
+    {"_OptiLCMS_asariTracks", (DL_FUNC) &_OptiLCMS_asariTracks, 5},
+    {"_OptiLCMS_asariGrid", (DL_FUNC) &_OptiLCMS_asariGrid, 2},
+    {"_OptiLCMS_asariLandmarks", (DL_FUNC) &_OptiLCMS_asariLandmarks, 4},
+    {"_OptiLCMS_asariLowess", (DL_FUNC) &_OptiLCMS_asariLowess, 5},
+    {"_OptiLCMS_asariQuantify", (DL_FUNC) &_OptiLCMS_asariQuantify, 5},
+    {"_OptiLCMS_asariDeconvolve", (DL_FUNC) &_OptiLCMS_asariDeconvolve, 7},
     {"_OptiLCMS_r_calculate_unweighted_entropy_similarity", (DL_FUNC) &_OptiLCMS_r_calculate_unweighted_entropy_similarity, 9},
     {"_OptiLCMS_r_calculate_entropy_similarity", (DL_FUNC) &_OptiLCMS_r_calculate_entropy_similarity, 9},
     {"_OptiLCMS_PerformDDADeco", (DL_FUNC) &_OptiLCMS_PerformDDADeco, 19},
