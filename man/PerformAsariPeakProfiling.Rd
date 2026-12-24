@@ -5,7 +5,9 @@
 PerformAsariPeakProfiling(mSet, Params = NULL, ncore = 1L, sample_order = "auto")
 }
 \arguments{
-\item{mSet}{An mSet with centroided MS1 data imported in onDisk mode.}
+\item{mSet}{An onDisk mSet, a directory of centroided mzML or mzXML files,
+or a character vector of file paths. Directory searches are nonrecursive.
+Path input retains onDisk metadata and reads MS1 peaks directly with mzR.}
 \item{Params}{Named list of Asari settings. See Details for defaults.}
 \item{ncore}{Number of workers for independent sample extraction.}
 \item{sample_order}{Mass matching order. The default "auto" uses Asari's
