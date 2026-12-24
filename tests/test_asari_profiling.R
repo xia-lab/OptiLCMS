@@ -16,6 +16,9 @@ extract <- function(mass, signal) {
     OptiLCMS:::asariTracks(spectra, 5, 1000, 1e5, 6L)
 }
 samples <- list(extract(200, y), extract(200.0004, 2*y), extract(300, y))
+matrices <- lapply(y, function(v) cbind(c(200, 200.00001), c(v/2, v)))
+stopifnot(identical(samples[[1]], OptiLCMS:::asariTracks(matrices, 5, 1000, 1e5, 6L)),
+          inherits(try(PerformAsariPeakProfiling(character()), silent = TRUE), "try-error"))
 grid <- OptiLCMS:::asariGrid(samples, p)
 stopifnot(identical(dim(grid$index), c(3L, 2L)), grid$index[3, 2] == 0)
 maps <- rep(list(list(source = scan-1L, reverse = scan-1L)), 3)
@@ -62,6 +65,8 @@ if (nzchar(table_path) && nzchar(raw_dir)) {
     m <- new("mSet")
     m@rawOnDisk <- MSnbase::readMSData(files, mode = "onDisk", msLevel. = 1L)
     profiled <- PerformAsariPeakProfiling(m)
+    direct <- PerformAsariPeakProfiling(files)
+    stopifnot(validObject(direct), identical(direct@peakfilling, profiled@peakfilling))
     b <- profiled@peakfilling$asari
     u <- b$features
     key <- function(mz, rt, row) paste(round(mz, 4), round(rt, 2), row)
