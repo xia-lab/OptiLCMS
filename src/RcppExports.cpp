@@ -276,6 +276,38 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// asariSQLite
+Rcpp::DataFrame asariSQLite(std::string path, std::vector<std::string> tables, std::string suffix, Rcpp::NumericVector masses, double ppm);
+RcppExport SEXP _OptiLCMS_asariSQLite(SEXP pathSEXP, SEXP tablesSEXP, SEXP suffixSEXP, SEXP massesSEXP, SEXP ppmSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type path(pathSEXP);
+    Rcpp::traits::input_parameter< std::vector<std::string> >::type tables(tablesSEXP);
+    Rcpp::traits::input_parameter< std::string >::type suffix(suffixSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type masses(massesSEXP);
+    Rcpp::traits::input_parameter< double >::type ppm(ppmSEXP);
+    rcpp_result_gen = Rcpp::wrap(asariSQLite(path, tables, suffix, masses, ppm));
+    return rcpp_result_gen;
+END_RCPP
+}
+// asariLibraryPairs
+Rcpp::List asariLibraryPairs(Rcpp::NumericVector mz, Rcpp::NumericVector rt, Rcpp::NumericVector libraryMz, Rcpp::NumericVector libraryRt, double ppm, double rtTolerance, bool useRt);
+RcppExport SEXP _OptiLCMS_asariLibraryPairs(SEXP mzSEXP, SEXP rtSEXP, SEXP libraryMzSEXP, SEXP libraryRtSEXP, SEXP ppmSEXP, SEXP rtToleranceSEXP, SEXP useRtSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type mz(mzSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type rt(rtSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type libraryMz(libraryMzSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type libraryRt(libraryRtSEXP);
+    Rcpp::traits::input_parameter< double >::type ppm(ppmSEXP);
+    Rcpp::traits::input_parameter< double >::type rtTolerance(rtToleranceSEXP);
+    Rcpp::traits::input_parameter< bool >::type useRt(useRtSEXP);
+    rcpp_result_gen = Rcpp::wrap(asariLibraryPairs(mz, rt, libraryMz, libraryRt, ppm, rtTolerance, useRt));
+    return rcpp_result_gen;
+END_RCPP
+}
 // r_calculate_unweighted_entropy_similarity
 double r_calculate_unweighted_entropy_similarity(const Rcpp::NumericMatrix peaks_a, const Rcpp::NumericMatrix peaks_b, float ms2_tolerance_in_da, float ms2_tolerance_in_ppm, bool clean_spectra, float min_mz, float max_mz, float noise_threshold, int max_peak_num);
 RcppExport SEXP _OptiLCMS_r_calculate_unweighted_entropy_similarity(SEXP peaks_aSEXP, SEXP peaks_bSEXP, SEXP ms2_tolerance_in_daSEXP, SEXP ms2_tolerance_in_ppmSEXP, SEXP clean_spectraSEXP, SEXP min_mzSEXP, SEXP max_mzSEXP, SEXP noise_thresholdSEXP, SEXP max_peak_numSEXP) {
@@ -859,6 +891,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_asariLowess", (DL_FUNC) &_OptiLCMS_asariLowess, 5},
     {"_OptiLCMS_asariQuantify", (DL_FUNC) &_OptiLCMS_asariQuantify, 5},
     {"_OptiLCMS_asariDeconvolve", (DL_FUNC) &_OptiLCMS_asariDeconvolve, 7},
+    {"_OptiLCMS_asariSQLite", (DL_FUNC) &_OptiLCMS_asariSQLite, 5},
+    {"_OptiLCMS_asariLibraryPairs", (DL_FUNC) &_OptiLCMS_asariLibraryPairs, 7},
     {"_OptiLCMS_r_calculate_unweighted_entropy_similarity", (DL_FUNC) &_OptiLCMS_r_calculate_unweighted_entropy_similarity, 9},
     {"_OptiLCMS_r_calculate_entropy_similarity", (DL_FUNC) &_OptiLCMS_r_calculate_entropy_similarity, 9},
     {"_OptiLCMS_PerformDDADeco", (DL_FUNC) &_OptiLCMS_PerformDDADeco, 19},

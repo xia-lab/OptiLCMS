@@ -134,12 +134,22 @@ void resolveBin(const std::vector<Point>& pts,size_t begin,size_t end,double ppm
 List asariTracks(List spectra, double ppm, double threshold, double height, int minimum) {
     std::vector<Point> points;
     for (int i=0; i<spectra.size(); ++i) {
-        S4 spectrum = spectra[i];
-        NumericVector mz = spectrum.slot("mz"), y = spectrum.slot("intensity");
-        if (mz.size()!=y.size()) stop("Inconsistent centroid arrays");
-        for (int j=0; j<mz.size(); ++j)
-            if (double(float(y[j]))>threshold && mz[j]>0 && R_finite(y[j]) && R_finite(mz[j]))
-                points.push_back({mz[j], double(float(y[j])), i});
+        SEXP scan = spectra[i];
+        auto collect = [&](const double* mz, const double* y, int n) {
+            for (int j=0; j<n; ++j)
+                if (double(float(y[j]))>threshold && mz[j]>0 && R_finite(y[j]) && R_finite(mz[j]))
+                    points.push_back({mz[j], double(float(y[j])), i});
+        };
+        if (Rf_isMatrix(scan)) {
+            NumericMatrix peaks(scan);
+            if (peaks.ncol()!=2) stop("Expected two columns from mzR");
+            collect(peaks.begin(), peaks.begin()+peaks.nrow(), peaks.nrow());
+        } else {
+            S4 spectrum(scan);
+            NumericVector mz = spectrum.slot("mz"), y = spectrum.slot("intensity");
+            if (mz.size()!=y.size()) stop("Inconsistent centroid arrays");
+            collect(mz.begin(), y.begin(), mz.size());
+        }
     }
     std::sort(points.begin(), points.end(), [](const Point& a,const Point& b){
         return a.mz < b.mz;
