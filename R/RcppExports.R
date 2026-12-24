@@ -69,6 +69,14 @@ asariDeconvolve <- function(features, patterns, ppm, seconds, proton, tracing, r
     .Call(`_OptiLCMS_asariDeconvolve`, features, patterns, ppm, seconds, proton, tracing, ratio)
 }
 
+asariSQLite <- function(path, tables, suffix, masses, ppm) {
+    .Call(`_OptiLCMS_asariSQLite`, path, tables, suffix, masses, ppm)
+}
+
+asariLibraryPairs <- function(mz, rt, libraryMz, libraryRt, ppm, rtTolerance, useRt) {
+    .Call(`_OptiLCMS_asariLibraryPairs`, mz, rt, libraryMz, libraryRt, ppm, rtTolerance, useRt)
+}
+
 #' @title Unweighted entropy similarity between two spectra
 #' @description Calculate the unweighted entropy similarity between two spectra
 #'

@@ -376,3 +376,125 @@ Rcpp::List asariDeconvolve(Rcpp::DataFrame features,Rcpp::List patterns,double p
                            double seconds,double proton,bool tracing,bool ratio) {
     return Deconvolution(features,patterns,ppm,seconds,proton,tracing,ratio).run();
 }
+
+// LC-MS1 library lookup. Only fetch precursor metadata, never spectral blobs.
+#include "sqlite/sqlite3.h"
+#include <memory>
+#include <cctype>
+
+namespace {
+using Statement = std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
+
+Statement prepareAsari(sqlite3* db, const std::string& sql) {
+    sqlite3_stmt* raw=nullptr;
+    int rc=sqlite3_prepare_v2(db,sql.c_str(),-1,&raw,nullptr);
+    Statement stmt(raw,sqlite3_finalize);
+    if (rc!=SQLITE_OK) Rcpp::stop("SQLite query failed: %s",sqlite3_errmsg(db));
+    return stmt;
+}
+
+bool nextAsari(sqlite3_stmt* stmt) {
+    int rc=sqlite3_step(stmt);
+    if (rc==SQLITE_ROW) return true;
+    if (rc==SQLITE_DONE) return false;
+    Rcpp::stop("SQLite read failed: %s",sqlite3_errmsg(sqlite3_db_handle(stmt)));
+}
+
+std::string asariText(sqlite3_stmt* stmt,int col) {
+    auto text=sqlite3_column_text(stmt,col);
+    return text ? reinterpret_cast<const char*>(text) : "";
+}
+}
+
+// [[Rcpp::export]]
+Rcpp::DataFrame asariSQLite(std::string path, std::vector<std::string> tables,
+                            std::string suffix, Rcpp::NumericVector masses, double ppm) {
+    sqlite3* raw=nullptr;
+    int rc=sqlite3_open_v2(path.c_str(),&raw,SQLITE_OPEN_READONLY,nullptr);
+    std::unique_ptr<sqlite3,decltype(&sqlite3_close)> db(raw,sqlite3_close);
+    if (rc!=SQLITE_OK) Rcpp::stop("Cannot open SQLite library read-only");
+    auto schema=prepareAsari(raw,"SELECT name FROM sqlite_master WHERE type='table' ORDER BY name");
+    std::set<std::string> available;
+    while (nextAsari(schema.get())) {
+        std::string name=asariText(schema.get(),0);
+        if (name.size()>suffix.size() && name.compare(name.size()-suffix.size(),suffix.size(),suffix)==0 &&
+            name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")==std::string::npos)
+            available.insert(name);
+    }
+    if (tables.empty()) tables.assign(available.begin(),available.end());
+    if (tables.empty()) Rcpp::stop("No compatible %s tables found",suffix.c_str());
+    // Merge overlapping mass windows so each library record is fetched once.
+    std::vector<std::pair<double,double>> windows;
+    double tol=ppm*1e-6;
+    for (double m:masses) {
+        double lo=m/(1+tol),hi=m/(1-tol);
+        if (!windows.empty() && lo<=windows.back().second) windows.back().second=hi;
+        else windows.emplace_back(lo,hi);
+    }
+    Labels ids,names,accessions,ions,formulas,keys;
+    Values mz,rt;
+    for (const auto& table:tables) {
+        if (!available.count(table)) Rcpp::stop("Missing or incompatible SQLite table: %s",table.c_str());
+        auto info=prepareAsari(raw,"PRAGMA table_info(\""+table+"\")");
+        std::set<std::string> fields;
+        while (nextAsari(info.get())) {
+            std::string field=asariText(info.get(),1);
+            for (char& c:field) c=std::tolower(static_cast<unsigned char>(c));
+            fields.insert(field);
+        }
+        for (auto field:{"id","compoundname","precursormz"})
+            if (!fields.count(field)) Rcpp::stop("Missing %s in %s",field,table.c_str());
+        std::string sql="SELECT ID,CompoundName,PrecursorMZ";
+        for (auto col:{"dbid","precursortype","formula","inchikey","retentiontime"})
+            sql+=","+std::string(fields.count(col) ? col : "NULL");
+        sql+=" FROM \""+table+"\" WHERE PrecursorMZ BETWEEN ? AND ?";
+        auto stmt=prepareAsari(raw,sql);
+        int iteration=0;
+        for (auto w:windows) {
+            if (++iteration%256==0) Rcpp::checkUserInterrupt();
+            sqlite3_reset(stmt.get());
+            sqlite3_bind_double(stmt.get(),1,w.first);
+            sqlite3_bind_double(stmt.get(),2,w.second);
+            while (nextAsari(stmt.get())) {
+                auto q=stmt.get();
+                ids.push_back(table+":"+asariText(q,0));
+                names.push_back(asariText(q,1));
+                mz.push_back(sqlite3_column_double(q,2));
+                accessions.push_back(asariText(q,3));
+                ions.push_back(asariText(q,4));
+                formulas.push_back(asariText(q,5));
+                keys.push_back(asariText(q,6));
+                double time=sqlite3_column_double(q,7);
+                rt.push_back(time>0 ? time : NA_REAL);
+            }
+        }
+    }
+    using namespace Rcpp;
+    return DataFrame::create(_["id"]=ids,_["name"]=names,_["mz"]=mz,_["identifier"]=accessions,
+        _["ion"]=ions,_["formula"]=formulas,_["inchikey"]=keys,_["rtime"]=rt);
+}
+
+// [[Rcpp::export]]
+Rcpp::List asariLibraryPairs(Rcpp::NumericVector mz, Rcpp::NumericVector rt,
+                              Rcpp::NumericVector libraryMz, Rcpp::NumericVector libraryRt,
+                              double ppm, double rtTolerance, bool useRt) {
+    Ids order(mz.size()),features,library;
+    std::iota(order.begin(),order.end(),0);
+    std::stable_sort(order.begin(),order.end(),[&](int i,int j){return mz[i]<mz[j];});
+    double tol=ppm*1e-6;
+    for (int j=0;j<libraryMz.size();++j) {
+        double m=libraryMz[j];
+        if (j%4096==0) Rcpp::checkUserInterrupt();
+        if (!(m>0) || !R_finite(m) || (useRt && !R_finite(libraryRt[j]))) continue;
+        double lo=useRt ? m/(1+tol) : m*(1-tol);
+        double hi=useRt ? m/(1-tol) : m*(1+tol);
+        auto it=std::lower_bound(order.begin(),order.end(),lo,[&](int i,double x){return mz[i]<x;});
+        for (;it!=order.end() && mz[*it]<=hi;++it) {
+            int i=*it;
+            if (std::abs(mz[i]-m)>=(useRt ? mz[i] : m)*tol) continue;
+            if (useRt && std::abs(rt[i]-libraryRt[j])>=rtTolerance) continue;
+            features.push_back(i+1); library.push_back(j+1);
+        }
+    }
+    return Rcpp::List::create(Rcpp::_["feature"]=features,Rcpp::_["library"]=library);
+}

@@ -38,6 +38,30 @@
     p
 }
 
+.asari_import <- function(files) {
+    pattern <- "\\.(mzML|mzXML)$"
+    if (!length(files) || anyNA(files) || any(!nzchar(files)))
+        stop("Supply a directory or one or more mzML or mzXML files")
+    if (length(files) == 1L && dir.exists(files))
+        files <- list.files(files, pattern, full.names = TRUE, ignore.case = TRUE)
+    if (!length(files) || any(!grepl(pattern, files, ignore.case = TRUE)) ||
+        any(dir.exists(files)) || any(!file.exists(files)))
+        stop("Expected existing mzML or mzXML files")
+    files <- normalizePath(files, mustWork = TRUE)
+    if (anyDuplicated(files)) stop("Duplicate raw file paths")
+    m <- methods::new("mSet")
+    m@rawOnDisk <- MSnbase::readMSData(files, mode = "onDisk", msLevel. = 1L)
+    m
+}
+
+.asari_extract_file <- function(job, p) {
+    handle <- mzR::openMSfile(job$file)
+    on.exit(mzR::close(handle))
+    spectra <- mzR::peaks(handle, job$scans)
+    asariTracks(spectra, p$mz_tolerance_ppm, p$min_intensity_threshold,
+                p$min_peak_height, p$min_timepoints)
+}
+
 .asari_extract <- function(indices, raw, p) {
     spectra <- MSnbase::spectra(raw[indices], BPPARAM = BiocParallel::SerialParam())
     asariTracks(spectra, p$mz_tolerance_ppm, p$min_intensity_threshold,
@@ -174,7 +198,9 @@
 
 #' Profile centroided LC-MS data using an Asari-style composite mass map
 #'
-#' @param mSet An mSet with centroided MS1 data imported in onDisk mode.
+#' @param mSet An onDisk mSet, a directory of centroided mzML or mzXML files,
+#' or a character vector of file paths. Directory searches are nonrecursive.
+#' Path input retains onDisk metadata and reads MS1 peaks directly with mzR.
 #' @param Params Named list of Asari settings. See Details for defaults.
 #' @param ncore Number of workers for independent sample extraction.
 #' @param sample_order Mass matching order. The default "auto" uses Asari's
@@ -210,6 +236,8 @@
 #' (area, zero for missing signals), composite features and alignment metadata.
 #' @export
 PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_order = "auto") {
+    direct <- is.character(mSet)
+    if (direct) mSet <- .asari_import(mSet)
     if (!methods::is(mSet, "mSet") || !length(mSet@rawOnDisk))
         stop("Import centroided data into mSet in onDisk mode first")
     p <- .asari_params(Params)
@@ -229,8 +257,17 @@ PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_or
     workers <- min(ns, ncore)
     backend <- if (workers == 1) BiocParallel::SerialParam() else
         BiocParallel::SnowParam(workers)
-    samples <- BiocParallel::bplapply(indices, .asari_extract, raw = raw, p = p,
-                                       BPPARAM = backend)
+    # Only bypass Spectrum1 construction for fresh imports. Existing objects
+    # may carry queued MSnbase filters that must be applied when reading.
+    if (direct) {
+        sp <- Biobase::fData(raw)$spIdx
+        jobs <- Map(function(file, i) list(file = file, scans = sp[i]), files, indices)
+        names(jobs) <- names(indices)
+        samples <- BiocParallel::bplapply(jobs, .asari_extract_file, p = p, BPPARAM = backend)
+    } else {
+        samples <- BiocParallel::bplapply(indices, .asari_extract, raw = raw, p = p,
+                                          BPPARAM = backend)
+    }
     grid <- asariGrid(samples[processing], p)
     # Restore every sample-indexed field before aligning and quantifying.
     restore <- order(processing)
@@ -343,7 +380,8 @@ PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_or
 
 .asari_annotation_params <- function(mSet, Params) {
     p <- list(mode = "pos", mz_tolerance_ppm = 5, khipu_rtime_tolerance = 2,
-              khipu_workflow = "regular", check_isotope_ratio = FALSE)
+              khipu_workflow = "regular", check_isotope_ratio = FALSE,
+              search_algorithm = "mz", lc_rt_tolerance = 10, preannotation = TRUE)
     if (!is.null(Params) && (!is.list(Params) || (length(Params) &&
         (is.null(names(Params)) || anyNA(names(Params)))))) stop("Params must be a named list")
     if (length(Params)) {
@@ -363,10 +401,14 @@ PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_or
     if (!is.character(p$khipu_workflow) || length(p$khipu_workflow) != 1L ||
         !p$khipu_workflow %in% c("regular", "tracing"))
         stop("khipu_workflow must be 'regular' or 'tracing'")
-    for (key in c("mz_tolerance_ppm", "khipu_rtime_tolerance")) {
+    if (length(p$search_algorithm) != 1L || !is.character(p$search_algorithm) ||
+        !p$search_algorithm %in% c("mz", "rtmz")) stop("search_algorithm must be 'mz' or 'rtmz'")
+    if (!is.logical(p$preannotation) || length(p$preannotation) != 1L || is.na(p$preannotation))
+        stop("preannotation must be TRUE or FALSE")
+    for (key in c("mz_tolerance_ppm", "khipu_rtime_tolerance", "lc_rt_tolerance")) {
         v <- p[[key]]
         if (!is.numeric(v) || length(v) != 1L || !is.finite(v) || v < 0 ||
-            (key == "mz_tolerance_ppm" && v == 0)) stop("Invalid ", key)
+            (key == "mz_tolerance_ppm" && (v == 0 || v >= 1e6))) stop("Invalid ", key)
     }
     if (!is.logical(p$check_isotope_ratio) || length(p$check_isotope_ratio) != 1L ||
         is.na(p$check_isotope_ratio)) stop("check_isotope_ratio must be TRUE or FALSE")
@@ -406,12 +448,15 @@ PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_or
         id_number = f$id_number[i], optilcms_id = rownames(f)[i], stringsAsFactors = FALSE)
 }
 
-.asari_export_annotation <- function(result, prefix) {
+.asari_export_annotation <- function(result, prefix, spectra) {
     if (!is.character(prefix) || length(prefix) != 1L || is.na(prefix) || !nzchar(prefix))
         stop("output_prefix must be a nonempty file path without an extension")
     if (!requireNamespace("jsonlite", quietly = TRUE))
         stop("Install jsonlite to export Asari annotation files")
     paths <- paste0(prefix, "_list_khipus.", c("tsv", "json"))
+    if (!is.null(result$matches)) {
+        paths <- c(paths, paste0(prefix, "_Features.tsv"), paste0(prefix, "_Annotated_features.json"))
+    }
     if (any(file.exists(paths))) stop("Annotation output already exists. Choose another output_prefix")
     if (!dir.exists(dirname(prefix))) stop("The output directory does not exist")
     tab <- result$table
@@ -425,37 +470,59 @@ PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_or
                               adducts = I(unique(ions$modification)), charge = cp$charge))
     })
     json <- jsonlite::toJSON(exported, auto_unbox = TRUE, null = "null", digits = NA)
+    if (!is.null(result$matches)) matches_json <- .asari_matches_json(result, spectra)
     utils::write.table(tab[c("id", "mz", "rtime", "empCpd", "neutral_formula_mass",
                              "isotope", "modification", "ion_relation")],
                        paths[1], row.names = FALSE, quote = FALSE, sep = "\t")
     writeLines(json, paths[2])
+    if (!is.null(result$matches)) {
+        utils::write.table(result$matches, paths[3], row.names = FALSE, quote = FALSE,
+                           sep = "\t", na = "")
+        writeLines(matches_json, paths[4])
+    }
     invisible(paths)
 }
 
-#' Group Asari LC-MS features into empirical compounds
+#' Group Asari LC-MS features and optionally search a compound library
 #'
 #' @param mSet An mSet returned by PerformAsariPeakProfiling, including a saved
 #' object restored with readRDS.
 #' @param Params Named overrides for mode (pos or neg), mz_tolerance_ppm (5,
 #' alias ppm), khipu_rtime_tolerance (2 seconds), check_isotope_ratio (FALSE)
-#' and khipu_workflow (regular or tracing).
+#' and khipu_workflow (regular or tracing). Library settings include
+#' search_algorithm (mz or rtmz), lc_rt_tolerance (10 seconds) and
+#' preannotation (TRUE to combine hits using empirical compounds).
 #' @param output_prefix Optional path prefix for _list_khipus.tsv and
 #' _list_khipus.json. Export requires jsonlite and uses Asari feature numbers
 #' when available. The JSON grid axes contain the observed ions.
+#' @param annotate Enable the Asari LC-MS1 database search after grouping.
+#' @param database_path Optional path to an OptiLCMS spectral SQLite library.
+#' Without a path, mz uses the bundled core blood metabolites and rtmz uses
+#' the bundled positive-mode HILIC standards.
+#' @param databaseOptions SQLite sources as in PerformDBSearchingBatch,
+#' for example "all" or c("hmdb_pre", "gnps").
 #' @details This implements the LC workflow of Asari deconvolute. It uses the
 #' stored composite peak areas and mass tracks. Polarity defaults to imported
 #' metadata, then positive if unavailable. Tracing considers up to twelve
 #' carbon labels and disables the ratio and decreasing-abundance checks.
-#' No database search or raw spectrum access is performed.
+#' Database matches are tentative MS1 candidates. SQLite uses stored precursor
+#' masses, without MS2 scoring. Retention times must be in seconds.
+#' With annotation enabled, output_prefix also produces _Features.tsv and
+#' _Annotated_features.json.
 #' @return Updated mSet. The asari entry in peakAnnotation contains table
 #' (assignments and singletons), empCpds (grouped MS1 spectra), and params.
+#' When enabled, matches contains one row per feature and library candidate.
+#' Join its feature column to table$id. The database field records the library path.
 #' Both id and id_number contain the Asari identifier when available.
 #' Use optilcms_id to match the saved feature and area row names.
 #' Extended assignments may repeat an id. camera_output uses the first
 #' assignment per feature and retains all sample intensities.
 #' @seealso \code{\link{PerformAsariPeakProfiling}}
 #' @export
-PerformAsariPeakAnnotation <- function(mSet, Params = NULL, output_prefix = NULL) {
+PerformAsariPeakAnnotation <- function(mSet, Params = NULL, output_prefix = NULL,
+                                       annotate = FALSE, database_path = NULL, databaseOptions = "all") {
+    if (!is.logical(annotate) || length(annotate) != 1L || is.na(annotate))
+        stop("annotate must be TRUE or FALSE")
     if (!methods::is(mSet, "mSet")) stop("Expected an mSet object")
     profile <- mSet@peakfilling$asari
     f <- profile$features
@@ -516,7 +583,12 @@ PerformAsariPeakAnnotation <- function(mSet, Params = NULL, output_prefix = NULL
         camera$mzmax <- ft$mzmax
     }
     result <- list(table = tab, empCpds = compounds, params = p)
-    if (!is.null(output_prefix)) result$files <- .asari_export_annotation(result, output_prefix)
+    if (annotate) {
+        search <- .asari_search(f, tab, members, p, database_path, databaseOptions)
+        result$matches <- search$matches
+        result$database <- search$database
+    }
+    if (!is.null(output_prefix)) result$files <- .asari_export_annotation(result, output_prefix, spectra)
     mSet@peakAnnotation <- list(asari = result, camera_output = camera)
     mSet
 }
