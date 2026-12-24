@@ -1,0 +1,522 @@
+.asari_params <- function(Params) {
+    p <- list(mz_tolerance_ppm = 5, correction_tolerance_ppm = 1, min_timepoints = 6, min_intensity_threshold = 1000,
+              min_peak_height = 1e5, signal_noise_ratio = 2, gaussian_shape = 0.5,
+              min_peak_ratio = 0.001, wlen = 25, rt_align_on = TRUE,
+              min_prominence_threshold = 33000, cal_min_peak_height = 1e6, peak_number_rt_calibration = 20,
+              project_sample_number_small = 10, merge_complementary_rows = TRUE,
+              merge_split_features = TRUE, num_lowess_iterations = 3, max_retention_shift = .Machine$integer.max)
+    if (is.null(Params) || (is.list(Params) && !length(Params))) return(p)
+    if (!is.list(Params) || is.null(names(Params)))
+        stop("Params must be a named list of Asari settings")
+    if (anyNA(names(Params))) stop("Missing parameter name")
+    names(Params)[names(Params) == "ppm"] <- "mz_tolerance_ppm"
+    if (anyDuplicated(names(Params)) || !all(names(Params) %in% names(p)))
+        stop("Unknown or duplicate Asari settings. See ?PerformAsariPeakProfiling")
+    p[names(Params)] <- Params
+    flags <- c("rt_align_on", "merge_split_features", "merge_complementary_rows")
+    for (key in names(p)) {
+        x <- p[[key]]
+        if (length(x) != 1L || is.na(x) ||
+            (if (key %in% flags) !is.logical(x) else
+                !is.numeric(x) || !is.finite(x) || x < 0))
+            stop("Invalid Asari setting ", key)
+    }
+    for (key in c("min_timepoints", "wlen", "peak_number_rt_calibration")) {
+        x <- p[[key]]
+        if (x < 3 || x > 1e7 || x != floor(x)) stop("Invalid scan or landmark count ", key)
+    }
+    if (p$project_sample_number_small != floor(p$project_sample_number_small) ||
+        p$project_sample_number_small > .Machine$integer.max) stop("Invalid project_sample_number_small")
+    if (p$num_lowess_iterations != floor(p$num_lowess_iterations) || p$num_lowess_iterations > 1e4)
+        stop("Invalid num_lowess_iterations")
+    if (p$mz_tolerance_ppm <= 0 || p$gaussian_shape > 1 || p$min_peak_ratio > 1)
+        stop("Use positive ppm and shape and ratio thresholds between zero and one")
+    if (is.null(Params$min_prominence_threshold))
+        p$min_prominence_threshold <- floor(0.33 * p$min_peak_height)
+    if (is.null(Params$cal_min_peak_height))
+        p$cal_min_peak_height <- 10 * p$min_peak_height
+    p
+}
+
+.asari_extract <- function(indices, raw, p) {
+    spectra <- MSnbase::spectra(raw[indices], BPPARAM = BiocParallel::SerialParam())
+    asariTracks(spectra, p$mz_tolerance_ppm, p$min_intensity_threshold,
+                p$min_peak_height, p$min_timepoints)
+}
+
+# Interpolate scan numbers with linear extrapolation at either boundary.
+.asari_interp <- function(x, y, at) {
+    i <- pmax(1L, pmin(length(x)-1L, findInterval(at, x)))
+    y[i] + (at-x[i]) * (y[i+1L]-y[i]) / (x[i+1L]-x[i])
+}
+
+.asari_align <- function(samples, grid, times, p) {
+    ref <- grid$reference
+    n <- lengths(times)
+    scans <- seq_len(max(n)) - 1L
+    rt <- .asari_interp(seq_len(n[ref])-1L, times[[ref]], scans)
+    maps <- lapply(n, function(k) list(source = seq_len(k)-1L, reverse = scans))
+    adjusted <- times
+    counts <- integer(length(n))
+    ids <- grid$landmarks
+    if (p$rt_align_on && length(ids)) {
+        # Selectivity is the product of contributions from two neighbours on each side.
+        mass <- grid$mz[ids]
+        delta <- c(Inf, Inf, diff(mass)/mass[-length(mass)]*1e6, Inf, Inf)
+        sel <- function(x) ifelse(x > 100, 1, ifelse(x < 0.1, 0, 1-exp(-x/p$mz_tolerance_ppm)))
+        j <- seq_along(ids)+1L
+        score <- sel(delta[j]) * sel(delta[j+1L]) * sel(delta[j]+delta[j-1L]) *
+            sel(delta[j+1L]+delta[j+2L])
+        ids <- ids[score > 0.99 & grid$index[ref, ids] > 1L]
+        reference <- asariLandmarks(samples[[ref]]$trace, grid$index[ref, ids], n[ref],
+                                    p$cal_min_peak_height)
+        ids <- ids[reference > 0L]
+        reference <- reference[reference > 0L]
+        counts[ref] <- length(reference)
+        for (s in setdiff(seq_along(n), ref)) {
+            apex <- asariLandmarks(samples[[s]]$trace, grid$index[s, ids], n[s],
+                                   p$cal_min_peak_height)
+            ok <- apex > 0L & abs(apex-reference) < p$max_retention_shift
+            x <- apex[ok]
+            y <- reference[ok]
+            if (!length(x)) next
+            shift <- times[[ref]][y]-times[[s]][x]
+            keep <- abs(shift-stats::median(shift)) <= max(5, 5*stats::mad(shift))
+            counts[s] <- sum(keep)
+            if (counts[s] <= p$peak_number_rt_calibration) next
+            pairs <- unique(cbind(x[keep], y[keep]))-1L
+            d <- pairs[, 1]-pairs[, 2]
+            pairs <- pairs[abs(d-mean(d)) <= 3*sqrt(mean((d-mean(d))^2)), , drop = FALSE]
+            pairs <- pairs[order(pairs[, 1], pairs[, 2]), , drop = FALSE]
+            frac <- max(0.2, min(0.6, 0.6-0.004*(nrow(pairs)-50)))
+            pad <- function(v, k) c(rep(-0.1*(k-1), 3), v, rep(1.1*(k-1), 3))
+            fit <- function(it) asariLowess(pad(pairs[, 1], n[s]), pad(pairs[, 2], n[ref]),
+                                            n[s], frac, it)
+            pred <- fit(p$num_lowess_iterations)
+            if (anyNA(pred)) pred <- fit(0L)
+            if (anyNA(pred)) next
+            pred <- cummax(pred)
+            distinct <- !duplicated(pred)
+            if (sum(distinct) < 2L) next
+            src <- seq_len(n[s])-1L
+            adjusted[[s]] <- .asari_interp(scans, rt, pred)
+            inverse <- round(.asari_interp(pred[distinct], src[distinct], scans))
+            use <- inverse >= 0 & inverse < n[s] & scans < n[ref]
+            maps[[s]]$reverse[use] <- as.integer(inverse[use])
+            # Asari copies the original track then overwrites shifted destinations.
+            dest <- as.integer(round(pred))
+            use <- dest != src & dest >= 0 & dest < n[ref]
+            index <- c(src, rep.int(-1L, max(n)-n[s]))
+            index[dest[use]+1L] <- src[use]
+            maps[[s]]$source <- index
+        }
+    }
+    list(reference = ref, adjusted = adjusted, landmarks = counts, maps = maps, rt = rt)
+}
+
+# Merge coeluting rows only when no sample contributes to both features.
+.asari_merge <- function(result, mass, ppm) {
+    f <- result$features
+    z <- result$peaks
+    mz <- mass[f[1, ]]
+    idx <- order(mz)
+    sorted <- mz[idx]
+    lo <- findInterval(mz*(1-ppm*1e-6), sorted)
+    hi <- findInterval(mz*(1+ppm*1e-6), sorted)
+    candidates <- which(hi-lo > 1L)
+    if (!length(candidates)) return(result)
+    members <- split(seq_len(ncol(z)), z[1, ])
+    parent <- seq_len(ncol(f))
+    for (i in candidates[order(-f[7, candidates])]) {
+        if (parent[i] != i) next
+        j <- idx[seq.int(lo[i]+1L, hi[i])]
+        j <- j[parent[j] == j & f[1, j] != f[1, i] & mz[j] < mz[i]*(1+ppm*1e-6) &
+               f[3, j] <= f[2, i] & f[4, j] >= f[2, i] &
+               f[3, i] <= f[2, j] & f[4, i] >= f[2, j]]
+        for (k in j[order(-f[7, j])]) {
+            if (any(z[2, members[[k]]] %in% z[2, members[[i]]])) next
+            parent[k] <- i
+            members[[i]] <- c(members[[i]], members[[k]])
+            f[7, i] <- f[7, i]+f[7, k]
+        }
+    }
+    keep <- which(parent == seq_along(parent))
+    z[1, ] <- match(parent[z[1, ]], keep)
+    list(numbers = result$numbers[keep], features = f[, keep, drop = FALSE],
+         peaks = z[, order(z[1, ], z[2, ]), drop = FALSE])
+}
+
+# Asari uses os.listdir for a directory and preserves an explicit file list.
+# Keep the imported order for output regardless of mass-matching order.
+.asari_sample_order <- function(files, sample_order) {
+    original <- seq_along(files)
+    if (is.numeric(sample_order)) {
+        if (length(sample_order) != length(files) || !setequal(sample_order, original))
+            stop("sample_order must contain each input file index exactly once")
+        return(as.integer(sample_order))
+    }
+    if (!is.character(sample_order) || length(sample_order) != 1L ||
+        !sample_order %in% c("auto", "input", "directory"))
+        stop("sample_order must be 'auto', 'input', 'directory' or a permutation of file indices")
+    if (sample_order == "input" || length(files) < 2L) return(original)
+    dirs <- unique(dirname(files))
+    if (sample_order == "auto" && (length(dirs) != 1L || is.unsorted(files))) return(original)
+    if (length(dirs) != 1L) stop("Directory order requires files from a single directory")
+    entries <- asariDirectoryEntries(enc2native(dirs))
+    position <- match(basename(files), entries)
+    if (anyNA(position) || anyDuplicated(position)) {
+        if (sample_order == "directory") stop("Cannot resolve directory order for the imported files")
+        warning("Cannot resolve Asari directory order. Using input order.")
+        return(original)
+    }
+    order(position)
+}
+
+#' Profile centroided LC-MS data using an Asari-style composite mass map
+#'
+#' @param mSet An mSet with centroided MS1 data imported in onDisk mode.
+#' @param Params Named list of Asari settings. See Details for defaults.
+#' @param ncore Number of workers for independent sample extraction.
+#' @param sample_order Mass matching order. The default "auto" uses Asari's
+#' directory order for sorted files in one directory and otherwise keeps the
+#' input order. Use "input", "directory" or a permutation of file indices
+#' to override this. Output columns always follow the imported sample order.
+#' @details
+#' This is a native port of the default LC-MS1 process workflow in Asari 2.1.22
+#' (commit 70e849b). It uses grid Gaussian fitting and sum quantification.
+#' Supply named overrides in Params. The defaults are mz_tolerance_ppm (5,
+#' alias ppm), correction_tolerance_ppm (1), min_timepoints (6),
+#' min_intensity_threshold (1000), min_peak_height (100000), signal_noise_ratio
+#' (2), gaussian_shape (0.5), min_peak_ratio (0.001), and wlen (25 scans).
+#' Unless overridden, min_prominence_threshold is the integer part of 0.33
+#' times min_peak_height and cal_min_peak_height is ten times min_peak_height.
+#'
+#' Studies with at most project_sample_number_small (10) samples use sequential
+#' mass matching. Larger studies use centroiding. Both merge_complementary_rows
+#' and merge_split_features default to TRUE. The order of input files can affect
+#' sequential matching. For comparisons, use the same non-reference file order
+#' as the Python run.
+#'
+#' With rt_align_on (TRUE), alignment requires more than peak_number_rt_calibration
+#' (20) landmarks. max_retention_shift limits the absolute scan difference
+#' (default effectively unlimited). num_lowess_iterations defaults to 3.
+#' Samples with insufficient landmarks retain the identity scan mapping.
+#' Retention times are reported in seconds. The area matrix follows input file
+#' order. Composite peak_area is measured on the cleaned signal and can differ
+#' from the sum of raw sample areas. This function replaces prior profiling
+#' and annotation results and sets BlankSub to FALSE.
+#' @return Updated mSet with peak picking, alignment, grouping and filling results.
+#' The peakfilling list includes an asari entry with summed scan intensities
+#' (area, zero for missing signals), composite features and alignment metadata.
+#' @export
+PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_order = "auto") {
+    if (!methods::is(mSet, "mSet") || !length(mSet@rawOnDisk))
+        stop("Import centroided data into mSet in onDisk mode first")
+    p <- .asari_params(Params)
+    raw <- mSet@rawOnDisk
+    files <- MSnbase::fileNames(raw)
+    ns <- length(files)
+    processing <- .asari_sample_order(files, sample_order)
+    if (!is.numeric(ncore) || length(ncore) != 1 || !is.finite(ncore) ||
+        ncore < 1 || ncore != floor(ncore)) stop("ncore must be a positive integer")
+    ms1 <- which(MSnbase::msLevel(raw) == 1L)
+    indices <- split(ms1, factor(MSnbase::fromFile(raw)[ms1], levels = seq_len(ns)))
+    rt <- MSnbase::rtime(raw)
+    times <- lapply(indices, function(i) unname(rt[i]))
+    if (any(vapply(times, function(x) length(x) < 3 || any(!is.finite(x)) ||
+                   is.unsorted(x, strictly = TRUE), logical(1))))
+        stop("Each file needs at least three MS1 scans with increasing retention times")
+    workers <- min(ns, ncore)
+    backend <- if (workers == 1) BiocParallel::SerialParam() else
+        BiocParallel::SnowParam(workers)
+    samples <- BiocParallel::bplapply(indices, .asari_extract, raw = raw, p = p,
+                                       BPPARAM = backend)
+    grid <- asariGrid(samples[processing], p)
+    # Restore every sample-indexed field before aligning and quantifying.
+    restore <- order(processing)
+    grid$reference <- processing[grid$reference]
+    grid$index <- grid$index[restore, , drop = FALSE]
+    grid$mass_shift_ppm <- grid$mass_shift_ppm[restore]
+    grid$satellites <- grid$satellites[restore]
+    if (!length(grid$mz)) stop("No mass tracks passed the intensity and scan thresholds")
+    alignment <- .asari_align(samples, grid, times, p)
+    for (s in seq_along(samples)) {
+        extra <- grid$satellites[[s]]
+        if (!length(extra)) next
+        for (j in seq_len(ncol(extra))) {
+            i <- extra[1, j]
+            joined <- rbind(samples[[s]]$trace[[i]], samples[[s]]$trace[[extra[2, j]]])
+            summed <- rowsum(joined[, 2, drop = FALSE], joined[, 1])
+            samples[[s]]$trace[[i]] <- cbind(as.numeric(rownames(summed)), summed[, 1])
+        }
+    }
+    # Accumulate float32 values in Asari's reference-first order, then
+    # restore the original sample indices expected by OptiLCMS.
+    sample_order <- c(grid$reference, setdiff(processing, grid$reference))
+    grid$sample_order <- sample_order
+    result <- asariQuantify(samples[sample_order], grid$index[sample_order, , drop = FALSE],
+                            alignment$maps[sample_order], length(alignment$rt), p)
+    result$peaks[2, ] <- sample_order[result$peaks[2, ]]
+    if (!ncol(result$features)) stop("No composite peaks passed the Asari filters")
+    if (p$merge_split_features) result <- .asari_merge(result, grid$mz, p$mz_tolerance_ppm)
+    .asari_store(mSet, p, result, grid, times, alignment)
+}
+
+.asari_store <- function(mSet, p, result, grid, times, alignment) {
+    f <- t(result$features)
+    z <- t(result$peaks)
+    id <- z[, 1]
+    sample <- z[, 2]
+    ns <- length(times)
+    ref <- alignment$rt
+    mz <- grid$mz[f[, 1]]
+    tol <- mz * p$mz_tolerance_ppm * 1e-6
+    ft <- S4Vectors::DataFrame(mzmed = mz, mzmin = mz-tol, mzmax = mz+tol,
+        rtmed = ref[f[, 2]], rtmin = ref[f[, 3]], rtmax = ref[f[, 4]],
+        npeaks = tabulate(id, nrow(f)), row.names = paste0("FT", seq_len(nrow(f))))
+    pd <- Biobase::pData(mSet@rawOnDisk)
+    groups <- as.character(pd$sample_group)
+    if (!length(groups)) groups <- rep("sample", ns)
+    groups[is.na(groups)] <- "unknown"
+    labels <- unique(groups)
+    keys <- make.unique(c(names(ft), "peakidx", labels))
+    for (k in seq_along(labels))
+        ft[[keys[8L+k]]] <- tabulate(id[groups[sample] == labels[k]], nrow(f))
+    ft$peakidx <- unname(split(seq_len(nrow(z)), id))
+    area <- matrix(0, nrow(f), ns, dimnames = list(rownames(ft), rownames(pd)))
+    if (length(pd$sample_name)) colnames(area) <- as.character(pd$sample_name)
+    area[cbind(id, sample)] <- z[, 6]
+    offsets <- c(0, cumsum(lengths(times)))[sample]
+    peaks <- function(time) {
+        x <- unlist(time, use.names = FALSE)
+        cbind(mz = mz[id], mzmin = ft$mzmin[id], mzmax = ft$mzmax[id],
+              rt = x[offsets+z[, 3]], rtmin = x[offsets+z[, 4]], rtmax = x[offsets+z[, 5]],
+              into = z[, 6], intb = z[, 6], maxo = z[, 7], sn = f[id, 5], sample = sample)
+    }
+    cp <- peaks(times)
+    rownames(cp) <- paste0("CP", seq_len(nrow(cp)))
+    meta <- S4Vectors::DataFrame(ms_level = rep(1L, nrow(cp)),
+        is_filled = rep(FALSE, nrow(cp)), row.names = rownames(cp))
+    corrected <- peaks(alignment$adjusted)
+    rownames(corrected) <- rownames(cp)
+    mSet@params$BlankSub <- FALSE
+    mSet@params$asari <- p
+    mSet@peakpicking <- list(chromPeaks = cp, chromPeakData = meta)
+    mSet@peakgrouping <- list(ft)
+    mSet@peakRTcorrection <- list(chromPeaks = corrected, adjustedRT = alignment$adjusted,
+                                   BlankSubstracted = FALSE)
+    composite <- data.frame(id_number = paste0("F", result$numbers), mz = mz,
+                            parent_masstrack_id = f[, 1]-1L,
+                            detection_counts = ft$npeaks, rt = ft$rtmed, rtmin = ft$rtmin, rtmax = ft$rtmax,
+                            peak_area = f[, 7], cSelectivity = f[, 8], height = f[, 9],
+                            snr = f[, 5], goodness_fitting = f[, 6], row.names = rownames(ft))
+    mSet@peakfilling <- list(FeatureGroupTable = ft,
+        msFeatureData = list(chromPeaks = corrected, chromPeakData = meta,
+                             adjustedRT = alignment$adjusted),
+        asari = list(features = composite, area = area, reference = alignment$reference,
+                     sample_order = grid$sample_order, mass_shift_ppm = grid$mass_shift_ppm,
+                     landmarks = alignment$landmarks))
+    mSet@peakAnnotation <- list()
+    mSet
+}
+
+# Asari 2.1.22 default_parameters.py. Search order determines graph order.
+.asari_patterns <- function(positive, tracing) {
+    isotope <- c(M0 = 0, "13C/12C" = 1.003355, "13C/12C*2" = 2.00671,
+                 "13C/12C*3" = 3.010065, "37Cl/35Cl" = 1.9970)
+    if (tracing) {
+        isotope <- c(isotope[1:4], stats::setNames(1.003355 * 4:12, paste0("13C/12C*", 4:12)))
+    }
+    adduct <- if (positive) {
+        c("M+H+" = 0, "Na/H" = 21.98194, ACN = 41.026549, NaCOOH = 67.987424, "K/H" = 37.955882)
+    } else {
+        c("M-H-" = 0, "Na/H" = 21.98194, NaCOOH = 67.987424, ACN = 41.026549,
+          "K/H" = 37.955882, "M+Cl-" = 35.976678, "M+HCOO-" = 46.005479)
+    }
+    extra <- c(none = 0, H = 1.0078, "-H" = -1.0078, "Na/H, double charged" = 10.991,
+               "13C/12C, double charged" = 0.5017, "-NH3" = 117.02655, NH3 = 17.02655,
+               "-H2O" = -18.0106, H2O = 18.0106, NH4 = 18.033823, HCN = 27.01089904,
+               "Ca/H2" = 37.94694, MeOH = 32.026215, "Na2/H2" = 43.96389,
+               NaCOOH = 67.987424, KCOOH = 83.961361, H2SO4 = 97.96737927, H3PO4 = 97.97689507)
+    list(isotope = isotope, adduct = adduct, extra = extra)
+}
+
+.asari_annotation_params <- function(mSet, Params) {
+    p <- list(mode = "pos", mz_tolerance_ppm = 5, khipu_rtime_tolerance = 2,
+              khipu_workflow = "regular", check_isotope_ratio = FALSE)
+    if (!is.null(Params) && (!is.list(Params) || (length(Params) &&
+        (is.null(names(Params)) || anyNA(names(Params)))))) stop("Params must be a named list")
+    if (length(Params)) {
+        names(Params)[names(Params) == "ppm"] <- "mz_tolerance_ppm"
+        if (anyDuplicated(names(Params)) || !all(names(Params) %in% names(p)))
+            stop("Unknown or duplicate setting. See ?PerformAsariPeakAnnotation")
+        p[names(Params)] <- Params
+    }
+    if (!"mode" %in% names(Params)) {
+        pol <- Biobase::fData(mSet@rawOnDisk)$polarity
+        pol <- unique(pol[pol %in% c(0L, 1L)])
+        if (length(pol) > 1L) stop("Mixed polarities. Profile each ion mode separately")
+        if (length(pol) && pol == 0L) p$mode <- "neg"
+    }
+    if (!is.character(p$mode) || length(p$mode) != 1L || !p$mode %in% c("pos", "neg"))
+        stop("mode must be 'pos' or 'neg'")
+    if (!is.character(p$khipu_workflow) || length(p$khipu_workflow) != 1L ||
+        !p$khipu_workflow %in% c("regular", "tracing"))
+        stop("khipu_workflow must be 'regular' or 'tracing'")
+    for (key in c("mz_tolerance_ppm", "khipu_rtime_tolerance")) {
+        v <- p[[key]]
+        if (!is.numeric(v) || length(v) != 1L || !is.finite(v) || v < 0 ||
+            (key == "mz_tolerance_ppm" && v == 0)) stop("Invalid ", key)
+    }
+    if (!is.logical(p$check_isotope_ratio) || length(p$check_isotope_ratio) != 1L ||
+        is.na(p$check_isotope_ratio)) stop("check_isotope_ratio must be TRUE or FALSE")
+    if (p$khipu_workflow == "tracing") p$check_isotope_ratio <- FALSE
+    p
+}
+
+.asari_assignments <- function(f, p) {
+    positive <- p$mode == "pos"
+    tracing <- p$khipu_workflow == "tracing"
+    proton <- if (positive) 1.00727646677 else -1.00727646677
+    patterns <- .asari_patterns(positive, tracing)
+    z <- asariDeconvolve(f, patterns, p$mz_tolerance_ppm, p$khipu_rtime_tolerance,
+                         proton, tracing, p$check_isotope_ratio)
+    single <- setdiff(seq_len(nrow(f)), z$index)
+    i <- c(z$index, single)
+    suffix <- ifelse(z$charge == 1, "", paste0(", ", z$charge, "x charged"))
+    iso <- names(patterns$isotope)[z$row]
+    mod <- names(patterns$adduct)[z$column]
+    compound <- relation <- character(length(z$index))
+    if (length(z$index)) {
+        iso[z$row > 1] <- paste0(iso[z$row > 1], suffix[z$row > 1])
+        mod <- paste0(mod, suffix)
+        add <- z$extension > 1
+        mod[add] <- paste0(mod[add], ",", names(patterns$extra)[z$extension[add]], suffix[add])
+        relation <- paste(iso, mod, sep = ",")
+        mass_label <- sub("0+$", "", sprintf("%.4f", z$mass))
+        compound <- paste0("kp", z$number, "_", sub("[.]$", ".0", mass_label))
+    }
+    n <- length(single)
+    data.frame(id = f$id_number[i], mz = f$mz[i], rtime = f$rt[i],
+        empCpd = c(compound, rep("singleton", n)),
+        neutral_formula_mass = c(round(z$mass, 6), round(f$mz[single]-proton, 4)),
+        isotope = c(iso, rep("M0", n)), modification = c(mod, rep(names(patterns$adduct)[1], n)),
+        ion_relation = c(relation, rep("", n)), charge = c(z$charge, rep(1L, n)),
+        extended = c(z$extension > 1L, rep(FALSE, n)),
+        id_number = f$id_number[i], optilcms_id = rownames(f)[i], stringsAsFactors = FALSE)
+}
+
+.asari_export_annotation <- function(result, prefix) {
+    if (!is.character(prefix) || length(prefix) != 1L || is.na(prefix) || !nzchar(prefix))
+        stop("output_prefix must be a nonempty file path without an extension")
+    if (!requireNamespace("jsonlite", quietly = TRUE))
+        stop("Install jsonlite to export Asari annotation files")
+    paths <- paste0(prefix, "_list_khipus.", c("tsv", "json"))
+    if (any(file.exists(paths))) stop("Annotation output already exists. Choose another output_prefix")
+    if (!dir.exists(dirname(prefix))) stop("The output directory does not exist")
+    tab <- result$table
+    exported <- lapply(unname(result$empCpds), function(cp) {
+        ions <- cp$MS1_pseudo_Spectra
+        rownames(ions) <- NULL
+        list(interim_id = cp$interim_id, neutral_formula_mass = cp$neutral_formula_mass,
+             neutral_formula = NULL, Database_referred = list(), identity = list(),
+             MS1_pseudo_Spectra = ions, MS2_Spectra = list(),
+             khipugram = list(isotopes = I(unique(ions$isotope)),
+                              adducts = I(unique(ions$modification)), charge = cp$charge))
+    })
+    json <- jsonlite::toJSON(exported, auto_unbox = TRUE, null = "null", digits = NA)
+    utils::write.table(tab[c("id", "mz", "rtime", "empCpd", "neutral_formula_mass",
+                             "isotope", "modification", "ion_relation")],
+                       paths[1], row.names = FALSE, quote = FALSE, sep = "\t")
+    writeLines(json, paths[2])
+    invisible(paths)
+}
+
+#' Group Asari LC-MS features into empirical compounds
+#'
+#' @param mSet An mSet returned by PerformAsariPeakProfiling, including a saved
+#' object restored with readRDS.
+#' @param Params Named overrides for mode (pos or neg), mz_tolerance_ppm (5,
+#' alias ppm), khipu_rtime_tolerance (2 seconds), check_isotope_ratio (FALSE)
+#' and khipu_workflow (regular or tracing).
+#' @param output_prefix Optional path prefix for _list_khipus.tsv and
+#' _list_khipus.json. Export requires jsonlite and uses Asari feature numbers
+#' when available. The JSON grid axes contain the observed ions.
+#' @details This implements the LC workflow of Asari deconvolute. It uses the
+#' stored composite peak areas and mass tracks. Polarity defaults to imported
+#' metadata, then positive if unavailable. Tracing considers up to twelve
+#' carbon labels and disables the ratio and decreasing-abundance checks.
+#' No database search or raw spectrum access is performed.
+#' @return Updated mSet. The asari entry in peakAnnotation contains table
+#' (assignments and singletons), empCpds (grouped MS1 spectra), and params.
+#' Both id and id_number contain the Asari identifier when available.
+#' Use optilcms_id to match the saved feature and area row names.
+#' Extended assignments may repeat an id. camera_output uses the first
+#' assignment per feature and retains all sample intensities.
+#' @seealso \code{\link{PerformAsariPeakProfiling}}
+#' @export
+PerformAsariPeakAnnotation <- function(mSet, Params = NULL, output_prefix = NULL) {
+    if (!methods::is(mSet, "mSet")) stop("Expected an mSet object")
+    profile <- mSet@peakfilling$asari
+    f <- profile$features
+    area <- profile$area
+    fields <- c("mz", "rt", "rtmin", "rtmax", "parent_masstrack_id", "peak_area")
+    if (!is.data.frame(f) || !nrow(f) || !all(fields %in% names(f)) ||
+        !is.matrix(area) || !identical(rownames(f), rownames(area)))
+        stop("Missing or inconsistent Asari results. Run PerformAsariPeakProfiling first")
+    if (!all(vapply(f[fields], function(x) is.numeric(x) && all(is.finite(x)), logical(1))) ||
+        any(f$mz <= 0 | f$peak_area < 0 | f$parent_masstrack_id < 0 |
+            f$parent_masstrack_id > .Machine$integer.max | f$parent_masstrack_id %% 1 != 0))
+        stop("Invalid mass, retention time, area or mass track in Asari features")
+    p <- .asari_annotation_params(mSet, Params)
+    if (is.null(f$id_number)) f$id_number <- rownames(f)
+    if (!is.character(f$id_number) || anyNA(f$id_number) || anyDuplicated(f$id_number))
+        stop("Invalid Asari feature identifiers")
+    # Match the precision of Asari's intermediate Feature_table.tsv.
+    f$mz <- round(f$mz, 4)
+    f$rt <- round(f$rt, 2)
+    tab <- .asari_assignments(f, p)
+    grouped <- which(tab$empCpd != "singleton")
+    keys <- unique(tab$empCpd[grouped])
+    members <- split(grouped, factor(tab$empCpd[grouped], levels = keys))
+    index <- match(tab$optilcms_id, rownames(f))
+    spectra <- data.frame(id = f$id_number, id_number = f$id_number, mz = f$mz, rtime = f$rt,
+                          apex = f$rt, rtime_left_base = round(f$rtmin, 2),
+                          rtime_right_base = round(f$rtmax, 2), parent_masstrack_id = f$parent_masstrack_id,
+                          peak_area = f$peak_area, representative_intensity = f$peak_area,
+                          height = f$peak_area)
+    for (key in intersect(c("snr", "detection_counts", "cSelectivity", "goodness_fitting"), names(f)))
+        spectra[[key]] <- round(f[[key]], 2)
+    annotations <- cbind(spectra[index, , drop = FALSE],
+                         tab[c("isotope", "modification", "ion_relation")])
+    compounds <- lapply(members, function(ii) {
+        first <- ii[1L]
+        list(interim_id = tab$empCpd[first], neutral_formula_mass = tab$neutral_formula_mass[first],
+             charge = tab$charge[first], MS1_pseudo_Spectra = annotations[ii, , drop = FALSE])
+    })
+
+    # Keep the one-row-per-feature format consumed by FormatPeakList.
+    primary <- tab[match(rownames(f), tab$optilcms_id), , drop = FALSE]
+    group <- match(primary$empCpd, keys)
+    singleton <- is.na(group)
+    group[singleton] <- length(keys) + seq_len(sum(singleton))
+    positive <- p$mode == "pos"
+    sign <- if (positive) "+" else "-"
+    isotope <- ifelse(primary$isotope == "M0", "[M]", paste0("[", primary$isotope, "]"))
+    adduct <- sub("^M[+]H[+]", "[M+H]+", primary$modification)
+    adduct <- sub("^M-H-", "[M-H]-", adduct)
+    camera <- data.frame(mz = profile$features$mz, mzmin = profile$features$mz,
+        mzmax = profile$features$mz, rt = profile$features$rt, rtmin = f$rtmin, rtmax = f$rtmax,
+        area, isotopes = ifelse(singleton, "", paste0("[", group, "]", isotope, sign)),
+        adduct = ifelse(singleton, "", adduct), pcgroup = group,
+        row.names = rownames(f), check.names = FALSE)
+    ft <- mSet@peakfilling$FeatureGroupTable
+    if (!is.null(ft) && identical(rownames(ft), rownames(f))) {
+        camera$mzmin <- ft$mzmin
+        camera$mzmax <- ft$mzmax
+    }
+    result <- list(table = tab, empCpds = compounds, params = p)
+    if (!is.null(output_prefix)) result$files <- .asari_export_annotation(result, output_prefix)
+    mSet@peakAnnotation <- list(asari = result, camera_output = camera)
+    mSet
+}
