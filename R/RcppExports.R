@@ -77,6 +77,14 @@ asariLibraryPairs <- function(mz, rt, libraryMz, libraryRt, ppm, rtTolerance, us
     .Call(`_OptiLCMS_asariLibraryPairs`, mz, rt, libraryMz, libraryRt, ppm, rtTolerance, useRt)
 }
 
+asariGCConvert <- function(file, output) {
+    .Call(`_OptiLCMS_asariGCConvert`, file, output)
+}
+
+asariGCSearch <- function(file, mz, ri, area, X, p, sqlite) {
+    .Call(`_OptiLCMS_asariGCSearch`, file, mz, ri, area, X, p, sqlite)
+}
+
 #' @title Unweighted entropy similarity between two spectra
 #' @description Calculate the unweighted entropy similarity between two spectra
 #'
