@@ -308,6 +308,35 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// asariGCConvert
+int asariGCConvert(std::string file, std::string output);
+RcppExport SEXP _OptiLCMS_asariGCConvert(SEXP fileSEXP, SEXP outputSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type file(fileSEXP);
+    Rcpp::traits::input_parameter< std::string >::type output(outputSEXP);
+    rcpp_result_gen = Rcpp::wrap(asariGCConvert(file, output));
+    return rcpp_result_gen;
+END_RCPP
+}
+// asariGCSearch
+Rcpp::List asariGCSearch(std::string file, Rcpp::NumericVector mz, Rcpp::NumericVector ri, Rcpp::NumericVector area, Rcpp::NumericMatrix X, Rcpp::List p, bool sqlite);
+RcppExport SEXP _OptiLCMS_asariGCSearch(SEXP fileSEXP, SEXP mzSEXP, SEXP riSEXP, SEXP areaSEXP, SEXP XSEXP, SEXP pSEXP, SEXP sqliteSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type file(fileSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type mz(mzSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type ri(riSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type area(areaSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericMatrix >::type X(XSEXP);
+    Rcpp::traits::input_parameter< Rcpp::List >::type p(pSEXP);
+    Rcpp::traits::input_parameter< bool >::type sqlite(sqliteSEXP);
+    rcpp_result_gen = Rcpp::wrap(asariGCSearch(file, mz, ri, area, X, p, sqlite));
+    return rcpp_result_gen;
+END_RCPP
+}
 // r_calculate_unweighted_entropy_similarity
 double r_calculate_unweighted_entropy_similarity(const Rcpp::NumericMatrix peaks_a, const Rcpp::NumericMatrix peaks_b, float ms2_tolerance_in_da, float ms2_tolerance_in_ppm, bool clean_spectra, float min_mz, float max_mz, float noise_threshold, int max_peak_num);
 RcppExport SEXP _OptiLCMS_r_calculate_unweighted_entropy_similarity(SEXP peaks_aSEXP, SEXP peaks_bSEXP, SEXP ms2_tolerance_in_daSEXP, SEXP ms2_tolerance_in_ppmSEXP, SEXP clean_spectraSEXP, SEXP min_mzSEXP, SEXP max_mzSEXP, SEXP noise_thresholdSEXP, SEXP max_peak_numSEXP) {
@@ -893,6 +922,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_asariDeconvolve", (DL_FUNC) &_OptiLCMS_asariDeconvolve, 7},
     {"_OptiLCMS_asariSQLite", (DL_FUNC) &_OptiLCMS_asariSQLite, 5},
     {"_OptiLCMS_asariLibraryPairs", (DL_FUNC) &_OptiLCMS_asariLibraryPairs, 7},
+    {"_OptiLCMS_asariGCConvert", (DL_FUNC) &_OptiLCMS_asariGCConvert, 2},
+    {"_OptiLCMS_asariGCSearch", (DL_FUNC) &_OptiLCMS_asariGCSearch, 7},
     {"_OptiLCMS_r_calculate_unweighted_entropy_similarity", (DL_FUNC) &_OptiLCMS_r_calculate_unweighted_entropy_similarity, 9},
     {"_OptiLCMS_r_calculate_entropy_similarity", (DL_FUNC) &_OptiLCMS_r_calculate_entropy_similarity, 9},
     {"_OptiLCMS_PerformDDADeco", (DL_FUNC) &_OptiLCMS_PerformDDADeco, 19},
