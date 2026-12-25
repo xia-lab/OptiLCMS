@@ -10,14 +10,16 @@ ConvertAsariGCMSPToSQLite(
 )
 }
 \arguments{
-\item{msp_path}{Path to an MSP library with retention indices.}
+\item{msp_path}{Path to an MSP library with RI or RETENTIONTIME in index units.}
 
 \item{output_path}{New SQLite file. Defaults to the MSP basename with a
-.sqlite extension in the same directory.}
+.sqlite extension in the same directory. Existing files are never overwritten.}
 }
 \value{
-Path to the SQLite library for PerformAsariGCPeakAnnotation.
+Absolute database path for \code{\link[=PerformAsariGCPeakAnnotation]{PerformAsariGCPeakAnnotation()}}.
 }
 \description{
-Convert a GC MSP library to OptiLCMS SQLite
+Store GC library metadata, MSP records and ordered search peaks in SQLite
+for repeated searches. Peak rows cover the Asari search range of 50 to
+750 m/z exclusive. The original MSP file is unchanged.
 }

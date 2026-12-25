@@ -27,7 +27,8 @@ input order. Use "input", "directory" or a permutation of file indices
 to override this. Output columns always follow the imported sample order.}
 
 \item{kovats}{Optional tab-separated file with a header or data frame.
-The first two columns give alkane retention index and measured time in minutes.}
+The first two columns give alkane retention index and measured time in minutes.
+Can also be supplied as \code{Params$kovats}, but not both ways.}
 }
 \value{
 A profiled mSet. With standards, peakfilling$asari$features includes

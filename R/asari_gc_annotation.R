@@ -39,18 +39,28 @@
 
 #' Annotate GC-MS features by Asari reverse library search
 #'
-#' @param mSet An mSet from PerformAsariGCPeakProfiling.
-#' @param database_path GC SQLite library from ConvertAsariGCMSPToSQLite or an MSP file with retention indices.
+#' @param mSet An mSet from [PerformAsariGCPeakProfiling()].
+#' @param database_path Read-only GC SQLite library from
+#' [ConvertAsariGCMSPToSQLite()], or an MSP library with RI or RETENTIONTIME
+#' in index units.
 #' @param Params Named search settings. See Details.
 #' @param kovats Optional alkane standards as in PerformAsariGCPeakProfiling.
 #' Supply when the saved profile lacks RI or to recalculate indices.
-#' @param output_prefix Optional prefix for TSV, JSON and MSP outputs (requires jsonlite).
-#' @details Reverse search matches library fragments by m/z and retention index,
-#' then selects ions correlated across samples. Defaults are ms2_tolerance_in_da
-#' (0.005), ri_tolerance (30), corr_cutoff (0.6), quant_ion ("cor" or "base"),
-#' score_cutoff_cosine (0.4) and score_cutoff_entropy (0.4). Either score can
-#' qualify a candidate. A single fragment can yield multiple tentative matches.
-#' @return An mSet with matches, empCpds and paired spectra in peakAnnotation$asari.
+#' @param output_prefix Optional path prefix for `_Features.tsv` and
+#' `_empCpds.tsv`, plus annotated pseudospectra in JSON and MSP formats.
+#' Export requires jsonlite and does not overwrite existing files.
+#' @details Library peaks between 50 and 750 m/z with intensity above one
+#' percent of the base intensity are matched within `ms2_tolerance_in_da`
+#' (0.005) and `ri_tolerance` (30). Set `quant_ion` to `"cor"` (highest
+#' sum of correlations, default) or `"base"` (largest composite area). The
+#' query uses ions correlated above `corr_cutoff` (0.6), with intensities from
+#' the sample with the strongest quantification ion. A candidate passes if either
+#' `score_cutoff_cosine` (0.4) or `score_cutoff_entropy` (0.4) is met.
+#' Single-ion matches can be ambiguous.
+#' @return An mSet with previous annotations replaced. The list in
+#' `mSet@peakAnnotation$asari` contains feature-level `matches`, compound
+#' candidates `empCpds`, paired query and reference `spectra` keyed by
+#' empirical compound ID, and library entry and candidate counts.
 #' @seealso \code{\link{PerformAsariGCPeakProfiling}}
 #' @export
 PerformAsariGCPeakAnnotation <- function(mSet, database_path, Params = NULL,
@@ -134,10 +144,14 @@ PerformAsariGCPeakAnnotation <- function(mSet, database_path, Params = NULL,
 
 #' Convert a GC MSP library to OptiLCMS SQLite
 #'
-#' @param msp_path Path to an MSP library with retention indices.
+#' Store GC library metadata, MSP records and ordered search peaks in SQLite
+#' for repeated searches. Peak rows cover the Asari search range of 50 to
+#' 750 m/z exclusive. The original MSP file is unchanged.
+#'
+#' @param msp_path Path to an MSP library with RI or RETENTIONTIME in index units.
 #' @param output_path New SQLite file. Defaults to the MSP basename with a
-#' .sqlite extension in the same directory.
-#' @return Path to the SQLite library for PerformAsariGCPeakAnnotation.
+#' .sqlite extension in the same directory. Existing files are never overwritten.
+#' @return Absolute database path for [PerformAsariGCPeakAnnotation()].
 #' @export
 ConvertAsariGCMSPToSQLite <- function(msp_path,
                                        output_path = paste0(tools::file_path_sans_ext(msp_path), ".sqlite")) {

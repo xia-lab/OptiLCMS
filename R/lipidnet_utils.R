@@ -496,13 +496,14 @@ PerformExpNetAnalysis <- function(mSet,
 #' neighbors. Node labels are graph vertex IDs; colors indicate NetID class.
 #' Large networks use a precomputed igraph layout by default to avoid running a
 #' costly browser-side force simulation. Rendering can still be slow for very
-#' large or dense graphs.
+#' large or dense graphs. The optional `visNetwork` package must be installed.
 #'
 #' @param network_file Path to a qs2 file containing an igraph object, as
 #'   produced by `PerformExpNetAnalysis()`.
 #' @param physics Whether to use the browser's force-directed layout. The
 #'   default `NULL` enables it for up to 2,000 vertices and disables it for
-#'   larger networks when `layout = "auto"`. Explicit precomputed layouts
+#'   larger networks, which use a precomputed igraph DrL layout, when
+#'   `layout = "auto"`. Explicit precomputed layouts
 #'   require `FALSE` or `NULL`; `"forceatlas2"` requires `TRUE` or `NULL`.
 #' @param height Widget height, for example `"700px"`.
 #' @param width Widget width, such as `"100%"`, `"1200px"`, or a numeric
@@ -542,6 +543,7 @@ PerformExpNetAnalysis <- function(mSet,
 #'   memory for thousands of features. `WGCNA` or `SNFtool`, respectively, is
 #'   required only when that method is selected. Derived edges are dashed and
 #'   represent statistical similarity, not confirmed chemical transformations.
+#'   Both methods and clustering are disabled by default.
 #'   Set a random seed before calling for reproducible layouts and clusters.
 #' @return A visNetwork htmlwidget, suitable for printing in RStudio or saving
 #'   with `htmlwidgets::saveWidget()`.
@@ -550,6 +552,10 @@ PerformExpNetAnalysis <- function(mSet,
 #' \dontrun{
 #' network <- VisualizeLipidsNetWork("NetID_network.qs2")
 #' network
+#' network <- VisualizeLipidsNetWork("NetID_network.qs2",
+#'                                   width = "100%", node_size = 8)
+#' network <- VisualizeLipidsNetWork("NetID_network.qs2",
+#'                                   clustering = "leiden", layout = "cluster")
 #' # Matrix columns must be NetID graph vertex names (ilp_node_id).
 #' network <- VisualizeLipidsNetWork("NetID_network.qs2",
 #'   clustering = "leiden", network_method = "WGCNA",

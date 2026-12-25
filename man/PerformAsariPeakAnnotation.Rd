@@ -24,14 +24,16 @@ search_algorithm (mz or rtmz), lc_rt_tolerance (10 seconds) and
 preannotation (TRUE to combine hits using empirical compounds).}
 
 \item{output_prefix}{Optional path prefix for _list_khipus.tsv and
-_list_khipus.json. Export requires jsonlite and uses Asari feature numbers
-when available. The JSON grid axes contain the observed ions.}
+_list_khipus.json. With annotation enabled, also writes _Features.tsv and
+_Annotated_features.json. Export requires jsonlite, preserves existing
+files and uses Asari feature numbers when available. The JSON grid axes
+contain the observed ions.}
 
-\item{annotate}{Enable the Asari LC-MS1 database search after grouping.}
+\item{annotate}{Enable the Asari LC-MS1 database search after grouping.
+Defaults to FALSE.}
 
 \item{database_path}{Optional path to an OptiLCMS spectral SQLite library.
-Without a path, mz uses the bundled core blood metabolites and rtmz uses
-the bundled positive-mode HILIC standards.}
+NULL or an empty string selects the bundled library for the search algorithm.}
 
 \item{databaseOptions}{SQLite sources as in PerformDBSearchingBatch,
 for example "all" or c("hmdb_pre", "gnps").}
@@ -44,7 +46,9 @@ Join its feature column to table$id. The database field records the library path
 Both id and id_number contain the Asari identifier when available.
 Use optilcms_id to match the saved feature and area row names.
 Extended assignments may repeat an id. camera_output uses the first
-assignment per feature and retains all sample intensities.
+assignment per feature and retains all sample intensities. The \code{match}
+column distinguishes direct and empCpd assignments. The full deconvolution
+table retains unmatched features.
 }
 \description{
 Group Asari LC-MS features and optionally search a compound library
@@ -52,13 +56,44 @@ Group Asari LC-MS features and optionally search a compound library
 \details{
 This implements the LC workflow of Asari deconvolute. It uses the
 stored composite peak areas and mass tracks. Polarity defaults to imported
-metadata, then positive if unavailable. Tracing considers up to twelve
-carbon labels and disables the ratio and decreasing-abundance checks.
-Database matches are tentative MS1 candidates. SQLite uses stored precursor
-masses, without MS2 scoring. Retention times must be in seconds.
-With annotation enabled, output_prefix also produces _Features.tsv and
-_Annotated_features.json.
+metadata, then positive if unavailable. Groups coeluting isotopes and
+adducts with charge states 1 through 3 without rereading spectra. The
+regular workflow requires decreasing carbon isotopologue abundances;
+optional ratio tests use composite peak areas. Tracing considers up to twelve
+carbon labels and disables the ratio and decreasing-abundance checks. Input
+masses and retention times are rounded to the precision of the Asari feature
+table; for older profiles without Asari feature numbers, OptiLCMS feature IDs
+break ties.
+
+By default \code{annotate = TRUE} searches the 570 neutral compounds in
+\code{core_blood_metabolites_20250212.rds} using primary ions for the selected
+polarity. The \code{rtmz} search uses the bundled positive-mode HILIC standards
+in \code{v3_authlib2024_hilicpos.rds}. Use retention time matching only for
+comparable chromatography and times in seconds.
+
+An explicit SQLite database is opened read-only. The search uses precursor
+masses in the selected polarity's tables and collapses repeated spectral
+records with identical precursor metadata within each source. Unknown
+precursor types can match directly but cannot support a neutral mass
+assignment. Missing or zero retention times are excluded from \code{rtmz}.
+These are tentative MS1 matches without MS/MS similarity scoring.
+
+With \code{preannotation = TRUE}, direct matches consistent with a group's
+neutral mass are ranked by isotope and ion type, and the best candidates
+are shared across the group. Set \code{preannotation = FALSE} for direct
+matches alone. Errors in ppm and retention time apply only to direct matches.
+}
+\examples{
+\dontrun{
+mSet <- PerformAsariPeakProfiling(mSet)
+mSet <- PerformAsariPeakAnnotation(mSet, list(mode = "pos", ppm = 5),
+                                   annotate = TRUE)
+head(mSet@peakAnnotation$asari$matches)
+mSet <- PerformAsariPeakAnnotation(mSet, annotate = TRUE,
+    database_path = "metabolomics.sqlite", databaseOptions = c("hmdb_pre", "gnps"))
+}
 }
 \seealso{
-\code{\link{PerformAsariPeakProfiling}}
+\code{\link{PerformAsariPeakProfiling}},
+\code{\link{PerformDBSearchingBatch}}
 }

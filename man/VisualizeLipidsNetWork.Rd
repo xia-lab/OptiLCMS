@@ -26,7 +26,8 @@ produced by \code{PerformExpNetAnalysis()}.}
 
 \item{physics}{Whether to use the browser's force-directed layout. The
 default \code{NULL} enables it for up to 2,000 vertices and disables it for
-larger networks when \code{layout = "auto"}. Explicit precomputed layouts
+larger networks, which use a precomputed igraph DrL layout, when
+\code{layout = "auto"}. Explicit precomputed layouts
 require \code{FALSE} or \code{NULL}; \code{"forceatlas2"} requires \code{TRUE} or \code{NULL}.}
 
 \item{height}{Widget height, for example \code{"700px"}.}
@@ -84,19 +85,24 @@ Drag nodes, zoom, hover for annotations and select a node to highlight its
 neighbors. Node labels are graph vertex IDs; colors indicate NetID class.
 Large networks use a precomputed igraph layout by default to avoid running a
 costly browser-side force simulation. Rendering can still be slow for very
-large or dense graphs.
+large or dense graphs. The optional \code{visNetwork} package must be installed.
 }
 \details{
 WGCNA and SNF create dense matrices and may require several GB of
 memory for thousands of features. \code{WGCNA} or \code{SNFtool}, respectively, is
 required only when that method is selected. Derived edges are dashed and
 represent statistical similarity, not confirmed chemical transformations.
+Both methods and clustering are disabled by default.
 Set a random seed before calling for reproducible layouts and clusters.
 }
 \examples{
 \dontrun{
 network <- VisualizeLipidsNetWork("NetID_network.qs2")
 network
+network <- VisualizeLipidsNetWork("NetID_network.qs2",
+                                  width = "100\%", node_size = 8)
+network <- VisualizeLipidsNetWork("NetID_network.qs2",
+                                  clustering = "leiden", layout = "cluster")
 # Matrix columns must be NetID graph vertex names (ilp_node_id).
 network <- VisualizeLipidsNetWork("NetID_network.qs2",
   clustering = "leiden", network_method = "WGCNA",
