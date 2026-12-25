@@ -592,3 +592,72 @@ PerformAsariPeakAnnotation <- function(mSet, Params = NULL, output_prefix = NULL
     mSet@peakAnnotation <- list(asari = result, camera_output = camera)
     mSet
 }
+
+.asari_kovats_model <- function(standards) {
+    if (is.character(standards) && length(standards) == 1L)
+        standards <- utils::read.delim(standards, stringsAsFactors = FALSE)
+    if (!is.data.frame(standards) || ncol(standards) < 2L)
+        stop("Supply a Kovats TSV or data frame with index and time in minutes")
+    number <- function(x) suppressWarnings(as.numeric(as.character(x)))
+    ri <- number(standards[[1L]])
+    time <- number(standards[[2L]])
+    ok <- is.finite(ri) & is.finite(time)
+    indices <- sort(unique(ri[ok]))
+    times <- vapply(indices, function(k) stats::median(time[ok & ri == k]), numeric(1))
+    keep <- diff(c(-Inf, cummax(times))) > 0
+    if (any(!keep)) warning("Skipping non-increasing alkane times for RI ",
+                            paste(indices[!keep], collapse = ", "))
+    ri <- indices[keep]
+    time <- times[keep]
+    n <- length(ri)
+    if (n < 2L) stop("Need at least two Kovats standards with increasing times")
+    step <- 100 * diff(time) / diff(ri)
+    data.frame(minutes = c(time[1]-step[1], time, time[n]+step[n-1L]),
+               RI = c(ri[1]-100, ri, ri[n]+100))
+}
+
+.asari_gc_ri <- function(rt, model) {
+    t <- rt / 60
+    n <- nrow(model)
+    before <- sum(t < model$minutes[2])
+    after <- sum(t > model$minutes[n-1L])
+    if (before + after > 0)
+        warning(before, " features before and ", after, " after the standards. ",
+                sum(t < model$minutes[1] | t > model$minutes[n]),
+                " beyond the 100 RI extrapolation limit were capped.")
+    round(stats::approx(model$minutes, model$RI, xout = t, rule = 2)$y, 2)
+}
+
+#' Profile GC-MS peaks with Asari
+#'
+#' @inheritParams PerformAsariPeakProfiling
+#' @param kovats Optional tab-separated file with a header or data frame.
+#' The first two columns give alkane retention index and measured time in minutes.
+#' @details Asari GC process uses the same MS1 profiling settings as LC.
+#' Replicate times are combined by median. Standards with non-increasing times
+#' are discarded. Retention indices are linearly interpolated and extrapolation
+#' is capped at 100 index units beyond either end. Feature times remain in seconds.
+#' GC pseudospectrum deconvolution and library searching are separate steps.
+#' @return A profiled mSet. With standards, peakfilling$asari$features includes
+#' RI after detection_counts and peakfilling$asari$kovats stores the fitted model.
+#' @seealso \code{\link{PerformAsariPeakProfiling}}
+#' @export
+PerformAsariGCPeakProfiling <- function(mSet, Params = NULL, ncore = 1L,
+                                        sample_order = "auto", kovats = NULL) {
+    if (!is.null(Params$kovats)) {
+        if (!is.null(kovats)) stop("Supply kovats only once")
+        kovats <- Params$kovats
+        Params$kovats <- NULL
+    }
+    if (!is.null(kovats)) model <- .asari_kovats_model(kovats)
+    mSet <- PerformAsariPeakProfiling(mSet, Params, ncore, sample_order)
+    mSet@params$asari$workflow <- "GC"
+    if (!is.null(kovats)) {
+        f <- mSet@peakfilling$asari$features
+        f$RI <- .asari_gc_ri(f$rt, model)
+        cols <- append(setdiff(names(f), "RI"), "RI", after = match("detection_counts", names(f)))
+        mSet@peakfilling$asari$features <- f[cols]
+        mSet@peakfilling$asari$kovats <- model
+    }
+    mSet
+}
