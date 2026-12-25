@@ -58,6 +58,7 @@
     handle <- mzR::openMSfile(job$file)
     on.exit(mzR::close(handle))
     spectra <- mzR::peaks(handle, job$scans)
+    if (is.matrix(spectra)) spectra <- list(spectra)
     asariTracks(spectra, p$mz_tolerance_ppm, p$min_intensity_threshold,
                 p$min_peak_height, p$min_timepoints)
 }
@@ -236,6 +237,77 @@
 #' (area, zero for missing signals), composite features and alignment metadata.
 #' @export
 PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_order = "auto") {
+    .asari_profile(mSet, Params, ncore, sample_order, dims = FALSE)
+}
+
+#' Profile direct infusion MS data with Asari
+#'
+#' @inheritParams PerformAsariPeakProfiling
+#' @param Params Named list of mass-track and grid settings. See Details.
+#' @details Uses the Rcpp mass-track extraction and mass-grid construction of
+#' PerformAsariPeakProfiling. Settings are ppm (5, alias mz_tolerance_ppm),
+#' correction_tolerance_ppm (1), min_timepoints (6), min_intensity_threshold
+#' (1000), min_peak_height (100000), project_sample_number_small (10) and
+#' merge_complementary_rows (TRUE). Use repeated centroided MS1 scans.
+#' No chromatographic peak detection or retention time alignment is performed.
+#' @return An mSet with peakfilling$asari$features and peakfilling$asari$area.
+#' Each area value is the maximum intensity across scans after adding satellite
+#' intensities within each scan. Absent tracks have zero intensity. Feature
+#' retention times, peak_area and chromatographic quality fields are zero.
+#' @seealso \code{\link{PerformAsariPeakProfiling}}
+#' @export
+PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_order = "auto") {
+    allowed <- c("ppm", "mz_tolerance_ppm", "correction_tolerance_ppm", "min_timepoints",
+                 "min_intensity_threshold", "min_peak_height", "project_sample_number_small",
+                 "merge_complementary_rows")
+    if (length(Params) && !all(names(Params) %in% allowed))
+        stop("Unsupported DIMS setting. See ?PerformAsariDIMSPeakProfiling")
+    .asari_profile(mSet, Params, ncore, sample_order, dims = TRUE)
+}
+
+.asari_dims_store <- function(mSet, p, samples, grid, processing) {
+    pd <- Biobase::pData(mSet@rawOnDisk)
+    labels <- if (length(pd$sample_name)) as.character(pd$sample_name) else rownames(pd)
+    area <- matrix(0, length(grid$mz), length(samples), dimnames = list(NULL, labels))
+    for (s in seq_along(samples)) {
+        # asariTracks already computed maxima in C++. Only merged tracks changed.
+        heights <- samples[[s]]$height
+        extra <- grid$satellites[[s]]
+        if (length(extra)) {
+            ids <- unique(extra[1L, ])
+            heights[ids] <- vapply(samples[[s]]$trace[ids], function(x) max(x[, 2L]), numeric(1))
+        }
+        area[, s] <- c(0, heights)[grid$index[s, ] + 1L]
+    }
+    counts <- rowSums(area > 1)
+    keep <- which(counts > 0)
+    if (!length(keep)) stop("No DIMS tracks detected above intensity 1")
+    area <- round(area[keep, , drop = FALSE])
+    rownames(area) <- paste0("FT", seq_along(keep))
+    mz <- grid$mz[keep]
+    tol <- mz * p$mz_tolerance_ppm * 1e-6
+    f <- data.frame(id_number = paste0("F", keep-1L), mz = mz, rt = 0, rtmin = 0,
+                    rtmax = 0, parent_masstrack_id = keep-1L, peak_area = 0,
+                    cSelectivity = 0, goodness_fitting = 0, snr = 0,
+                    detection_counts = as.integer(counts[keep]), row.names = rownames(area))
+    ft <- S4Vectors::DataFrame(mzmed = mz, mzmin = mz-tol, mzmax = mz+tol,
+        rtmed = f$rt, rtmin = f$rtmin, rtmax = f$rtmax, npeaks = f$detection_counts,
+        row.names = rownames(area))
+    p$workflow <- "DIMS"
+    p$rt_align_on <- FALSE
+    mSet@params$BlankSub <- FALSE
+    mSet@params$asari <- p
+    mSet@peakpicking <- list()
+    mSet@peakRTcorrection <- list()
+    mSet@peakgrouping <- list(ft)
+    mSet@peakfilling <- list(FeatureGroupTable = ft,
+        asari = list(features = f, area = area, reference = grid$reference,
+                     sample_order = processing, mass_shift_ppm = grid$mass_shift_ppm))
+    mSet@peakAnnotation <- list()
+    mSet
+}
+
+.asari_profile <- function(mSet, Params, ncore, sample_order, dims) {
     direct <- is.character(mSet)
     if (direct) mSet <- .asari_import(mSet)
     if (!methods::is(mSet, "mSet") || !length(mSet@rawOnDisk))
@@ -249,11 +321,15 @@ PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_or
         ncore < 1 || ncore != floor(ncore)) stop("ncore must be a positive integer")
     ms1 <- which(MSnbase::msLevel(raw) == 1L)
     indices <- split(ms1, factor(MSnbase::fromFile(raw)[ms1], levels = seq_len(ns)))
-    rt <- MSnbase::rtime(raw)
-    times <- lapply(indices, function(i) unname(rt[i]))
-    if (any(vapply(times, function(x) length(x) < 3 || any(!is.finite(x)) ||
-                   is.unsorted(x, strictly = TRUE), logical(1))))
-        stop("Each file needs at least three MS1 scans with increasing retention times")
+    if (dims) {
+        if (any(lengths(indices) == 0L)) stop("Each DIMS sample needs MS1 scans")
+    } else {
+        rt <- MSnbase::rtime(raw)
+        times <- lapply(indices, function(i) unname(rt[i]))
+        if (any(vapply(times, function(x) length(x) < 3 || any(!is.finite(x)) ||
+                       is.unsorted(x, strictly = TRUE), logical(1))))
+            stop("Each file needs at least three MS1 scans with increasing retention times")
+    }
     workers <- min(ns, ncore)
     backend <- if (workers == 1) BiocParallel::SerialParam() else
         BiocParallel::SnowParam(workers)
@@ -276,7 +352,7 @@ PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_or
     grid$mass_shift_ppm <- grid$mass_shift_ppm[restore]
     grid$satellites <- grid$satellites[restore]
     if (!length(grid$mz)) stop("No mass tracks passed the intensity and scan thresholds")
-    alignment <- .asari_align(samples, grid, times, p)
+    if (!dims) alignment <- .asari_align(samples, grid, times, p)
     for (s in seq_along(samples)) {
         extra <- grid$satellites[[s]]
         if (!length(extra)) next
@@ -287,6 +363,7 @@ PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_or
             samples[[s]]$trace[[i]] <- cbind(as.numeric(rownames(summed)), summed[, 1])
         }
     }
+    if (dims) return(.asari_dims_store(mSet, p, samples, grid, processing))
     # Accumulate float32 values in Asari's reference-first order, then
     # restore the original sample indices expected by OptiLCMS.
     sample_order <- c(grid$reference, setdiff(processing, grid$reference))
