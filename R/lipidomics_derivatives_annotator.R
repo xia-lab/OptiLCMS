@@ -1389,8 +1389,6 @@ find_derivatization_pairs_ms1_only <- function(input_data,
   return(final_results)
 }
 
-{
-  
   # ==============================================================================
   # Comprehensive C=C Localization Pipeline (Platform-Independent & Multi-Chain)
   # ==============================================================================
@@ -2076,8 +2074,6 @@ find_derivatization_pairs_ms1_only <- function(input_data,
   
   
   
-}
-
 # ─────────────────────────────────────────────────────────────────────────────
 # GetPbBasedLipidomicsMatchedPeaksScores.R
 # 
