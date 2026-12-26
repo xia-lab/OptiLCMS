@@ -65,6 +65,10 @@ asariQuantify <- function(samples, grid, mapping, scans, params) {
     .Call(`_OptiLCMS_asariQuantify`, samples, grid, mapping, scans, params)
 }
 
+asariDimsIntensity <- function(traces, method) {
+    .Call(`_OptiLCMS_asariDimsIntensity`, traces, method)
+}
+
 asariDeconvolve <- function(features, patterns, ppm, seconds, proton, tracing, ratio) {
     .Call(`_OptiLCMS_asariDeconvolve`, features, patterns, ppm, seconds, proton, tracing, ratio)
 }

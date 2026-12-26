@@ -244,6 +244,9 @@ PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_or
 #'
 #' @inheritParams PerformAsariPeakProfiling
 #' @param Params Named list of mass-track and grid settings. See Details.
+#' @param intensity_method One of "max" (Asari default), "mean", "median",
+#' "trimmed_mean" or "sum". The trimmed mean drops 10 percent from each
+#' tail, rounded down. Only scans with retained signal contribute.
 #' @details Uses the Rcpp mass-track extraction and mass-grid construction of
 #' PerformAsariPeakProfiling. Settings are ppm (5, alias mz_tolerance_ppm),
 #' correction_tolerance_ppm (1), min_timepoints (6), min_intensity_threshold
@@ -251,18 +254,23 @@ PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_or
 #' merge_complementary_rows (TRUE). Use repeated centroided MS1 scans.
 #' No chromatographic peak detection or retention time alignment is performed.
 #' @return An mSet with peakfilling$asari$features and peakfilling$asari$area.
-#' Each area value is the maximum intensity across scans after adding satellite
+#' Each area value summarizes detected scans after adding satellite
 #' intensities within each scan. Absent tracks have zero intensity. Feature
 #' retention times, peak_area and chromatographic quality fields are zero.
 #' @seealso \code{\link{PerformAsariPeakProfiling}}
 #' @export
-PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_order = "auto") {
+PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_order = "auto",
+                                         intensity_method = "max") {
+    choices <- c("max", "mean", "median", "trimmed_mean", "sum")
+    if (!is.character(intensity_method) || length(intensity_method) != 1L ||
+        !intensity_method %in% choices)
+        stop("intensity_method must be one of ", paste(choices, collapse = ", "))
     allowed <- c("ppm", "mz_tolerance_ppm", "correction_tolerance_ppm", "min_timepoints",
                  "min_intensity_threshold", "min_peak_height", "project_sample_number_small",
                  "merge_complementary_rows")
     if (length(Params) && !all(names(Params) %in% allowed))
         stop("Unsupported DIMS setting. See ?PerformAsariDIMSPeakProfiling")
-    .asari_profile(mSet, Params, ncore, sample_order, dims = TRUE)
+    .asari_profile(mSet, Params, ncore, sample_order, dims = TRUE, intensity_method = intensity_method)
 }
 
 .asari_dims_store <- function(mSet, p, samples, grid, processing) {
@@ -270,19 +278,24 @@ PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sampl
     labels <- if (length(pd$sample_name)) as.character(pd$sample_name) else rownames(pd)
     area <- matrix(0, length(grid$mz), length(samples), dimnames = list(NULL, labels))
     for (s in seq_along(samples)) {
-        # asariTracks already computed maxima in C++. Only merged tracks changed.
-        heights <- samples[[s]]$height
-        extra <- grid$satellites[[s]]
-        if (length(extra)) {
-            ids <- unique(extra[1L, ])
-            heights[ids] <- vapply(samples[[s]]$trace[ids], function(x) max(x[, 2L]), numeric(1))
+        if (p$intensity_method == "max") {
+            # Reuse the extraction maxima except where satellites were added.
+            heights <- samples[[s]]$height
+            extra <- grid$satellites[[s]]
+            if (length(extra)) {
+                ids <- unique(extra[1L, ])
+                heights[ids] <- vapply(samples[[s]]$trace[ids], function(x) max(x[, 2L]), numeric(1))
+            }
+        } else {
+            heights <- asariDimsIntensity(samples[[s]]$trace, p$intensity_method)
         }
         area[, s] <- c(0, heights)[grid$index[s, ] + 1L]
     }
     counts <- rowSums(area > 1)
     keep <- which(counts > 0)
     if (!length(keep)) stop("No DIMS tracks detected above intensity 1")
-    area <- round(area[keep, , drop = FALSE])
+    area <- area[keep, , drop = FALSE]
+    if (p$intensity_method == "max") area <- round(area)
     rownames(area) <- paste0("FT", seq_along(keep))
     mz <- grid$mz[keep]
     tol <- mz * p$mz_tolerance_ppm * 1e-6
@@ -307,7 +320,7 @@ PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sampl
     mSet
 }
 
-.asari_profile <- function(mSet, Params, ncore, sample_order, dims) {
+.asari_profile <- function(mSet, Params, ncore, sample_order, dims, intensity_method = NULL) {
     direct <- is.character(mSet)
     if (direct) mSet <- .asari_import(mSet)
     if (!methods::is(mSet, "mSet") || !length(mSet@rawOnDisk))
@@ -363,7 +376,10 @@ PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sampl
             samples[[s]]$trace[[i]] <- cbind(as.numeric(rownames(summed)), summed[, 1])
         }
     }
-    if (dims) return(.asari_dims_store(mSet, p, samples, grid, processing))
+    if (dims) {
+        p$intensity_method <- intensity_method
+        return(.asari_dims_store(mSet, p, samples, grid, processing))
+    }
     # Accumulate float32 values in Asari's reference-first order, then
     # restore the original sample indices expected by OptiLCMS.
     sample_order <- c(grid$reference, setdiff(processing, grid$reference))

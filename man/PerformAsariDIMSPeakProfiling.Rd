@@ -8,7 +8,8 @@ PerformAsariDIMSPeakProfiling(
   mSet,
   Params = NULL,
   ncore = 1L,
-  sample_order = "auto"
+  sample_order = "auto",
+  intensity_method = "max"
 )
 }
 \arguments{
@@ -24,14 +25,20 @@ Path input retains onDisk metadata and reads MS1 peaks directly with mzR.}
 directory order for sorted files in one directory and otherwise keeps the
 input order. Use "input", "directory" or a permutation of file indices
 to override this. Output columns always follow the imported sample order.}
+
+\item{intensity_method}{One of "max" (Asari default), "mean", "median",
+"trimmed_mean" or "sum". The trimmed mean drops 10 percent from each
+tail, rounded down. Only scans with retained signal contribute.}
 }
 \value{
 An mSet with peakfilling$asari$features and peakfilling$asari$area.
-Each area value is the maximum intensity across scans after adding satellite
+Each area value summarizes detected scans after adding satellite
 intensities within each scan. Absent tracks have zero intensity. Feature
 retention times, peak_area and chromatographic quality fields are zero.
 }
-\description{Profile direct infusion MS data with Asari.}
+\description{
+Profile direct infusion MS data with Asari
+}
 \details{
 Uses the Rcpp mass-track extraction and mass-grid construction of
 PerformAsariPeakProfiling. Settings are ppm (5, alias mz_tolerance_ppm),
@@ -40,4 +47,6 @@ correction_tolerance_ppm (1), min_timepoints (6), min_intensity_threshold
 merge_complementary_rows (TRUE). Use repeated centroided MS1 scans.
 No chromatographic peak detection or retention time alignment is performed.
 }
-\seealso{\code{\link{PerformAsariPeakProfiling}}}
+\seealso{
+\code{\link{PerformAsariPeakProfiling}}
+}

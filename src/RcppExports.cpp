@@ -259,6 +259,18 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// asariDimsIntensity
+NumericVector asariDimsIntensity(List traces, std::string method);
+RcppExport SEXP _OptiLCMS_asariDimsIntensity(SEXP tracesSEXP, SEXP methodSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< List >::type traces(tracesSEXP);
+    Rcpp::traits::input_parameter< std::string >::type method(methodSEXP);
+    rcpp_result_gen = Rcpp::wrap(asariDimsIntensity(traces, method));
+    return rcpp_result_gen;
+END_RCPP
+}
 // asariDeconvolve
 Rcpp::List asariDeconvolve(Rcpp::DataFrame features, Rcpp::List patterns, double ppm, double seconds, double proton, bool tracing, bool ratio);
 RcppExport SEXP _OptiLCMS_asariDeconvolve(SEXP featuresSEXP, SEXP patternsSEXP, SEXP ppmSEXP, SEXP secondsSEXP, SEXP protonSEXP, SEXP tracingSEXP, SEXP ratioSEXP) {
@@ -890,7 +902,6 @@ BEGIN_RCPP
 END_RCPP
 }
 
-RcppExport SEXP R_set_obiwarp(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP binYonX(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP binYonX_multi(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP breaks_on_nBins(SEXP, SEXP, SEXP, SEXP);
@@ -901,6 +912,7 @@ RcppExport SEXP getMZ(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP impute_with_linear_interpolation(SEXP, SEXP);
 RcppExport SEXP impute_with_linear_interpolation_base(SEXP, SEXP, SEXP);
 RcppExport SEXP massifquant(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+RcppExport SEXP R_set_obiwarp(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 
 static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_DecoSpectra", (DL_FUNC) &_OptiLCMS_DecoSpectra, 9},
@@ -919,6 +931,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_asariLandmarks", (DL_FUNC) &_OptiLCMS_asariLandmarks, 4},
     {"_OptiLCMS_asariLowess", (DL_FUNC) &_OptiLCMS_asariLowess, 5},
     {"_OptiLCMS_asariQuantify", (DL_FUNC) &_OptiLCMS_asariQuantify, 5},
+    {"_OptiLCMS_asariDimsIntensity", (DL_FUNC) &_OptiLCMS_asariDimsIntensity, 2},
     {"_OptiLCMS_asariDeconvolve", (DL_FUNC) &_OptiLCMS_asariDeconvolve, 7},
     {"_OptiLCMS_asariSQLite", (DL_FUNC) &_OptiLCMS_asariSQLite, 5},
     {"_OptiLCMS_asariLibraryPairs", (DL_FUNC) &_OptiLCMS_asariLibraryPairs, 7},
@@ -958,7 +971,6 @@ static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_RectUnique", (DL_FUNC) &_OptiLCMS_RectUnique, 6},
     {"_OptiLCMS_continuousPtsAboveThreshold", (DL_FUNC) &_OptiLCMS_continuousPtsAboveThreshold, 5},
     {"_OptiLCMS_continuousPtsAboveThresholdIdx", (DL_FUNC) &_OptiLCMS_continuousPtsAboveThresholdIdx, 5},
-    {"R_set_obiwarp",                         (DL_FUNC) &R_set_obiwarp,                         18},
     {"binYonX",                               (DL_FUNC) &binYonX,                               14},
     {"binYonX_multi",                         (DL_FUNC) &binYonX_multi,                         14},
     {"breaks_on_nBins",                       (DL_FUNC) &breaks_on_nBins,                        4},
@@ -969,6 +981,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"impute_with_linear_interpolation",      (DL_FUNC) &impute_with_linear_interpolation,       2},
     {"impute_with_linear_interpolation_base", (DL_FUNC) &impute_with_linear_interpolation_base,  3},
     {"massifquant",                           (DL_FUNC) &massifquant,                           14},
+    {"R_set_obiwarp",                         (DL_FUNC) &R_set_obiwarp,                         18},
     {NULL, NULL, 0}
 };
 

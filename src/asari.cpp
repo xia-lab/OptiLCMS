@@ -852,3 +852,37 @@ List asariQuantify(List samples, IntegerMatrix grid, List mapping, int scans, Li
                         _["features"]=NumericMatrix(9,features.size()/9,features.begin()),
                         _["peaks"]=NumericMatrix(7,measurements.size()/7,measurements.begin()));
 }
+
+// Sparse traces contain one row per detected scan after satellite merging.
+// [[Rcpp::export]]
+NumericVector asariDimsIntensity(List traces, std::string method) {
+    const bool median = method == "median", trimmed = method == "trimmed_mean";
+    if (!median && !trimmed && method != "mean" && method != "sum")
+        stop("Unknown DIMS aggregation method");
+    NumericVector out(traces.size());
+    std::vector<double> work;
+    for (R_xlen_t i=0; i<traces.size(); ++i) {
+        if (i%4096==0) checkUserInterrupt();
+        NumericMatrix trace=traces[i];
+        if (trace.ncol()!=2) stop("Expected scan and intensity columns");
+        int n=trace.nrow();
+        if (!n) continue;
+        const double *y=trace.begin()+n;
+        int cut=trimmed ? n/10 : 0;
+        if (median || cut) {
+            work.assign(y,y+n);
+            auto mid=work.begin()+n/2;
+            if (median) {
+                std::nth_element(work.begin(),mid,work.end());
+                out[i]=n%2 ? *mid : (*mid + *std::max_element(work.begin(),mid))/2;
+                continue;
+            }
+            std::nth_element(work.begin(),work.begin()+cut,work.end());
+            std::nth_element(work.begin()+cut,work.end()-cut,work.end());
+            y=work.data();
+        }
+        double total=std::accumulate(y+cut,y+n-cut,0.0);
+        out[i]=method=="sum" ? total : total/(n-2*cut);
+    }
+    return out;
+}
