@@ -3,9 +3,8 @@
 #include <stddef.h>
 #include <string.h>
 #include <math.h>
-#include <R.h>
+#include "optilcms_r.h"
 #include <Rinternals.h>
-#include "R.h"
 #include "Rdefines.h"
 
 #undef TRUE

@@ -1,4 +1,4 @@
-#include <R.h>
+#include "optilcms_r.h"
 #include <Rinternals.h>
 #include <string.h>
 #include <stdlib.h>
