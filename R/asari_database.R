@@ -170,3 +170,35 @@
     if (p$search_algorithm == "rtmz") out$lc_rt_tolerance <- p$lc_rt_tolerance
     jsonlite::toJSON(out, auto_unbox = TRUE, null = "null", na = "null", digits = NA)
 }
+
+# Rebuild the bundled reference libraries from the package root with
+# .asari_build_databases("/path/to/asari/asari/db") after sourcing R/asari_database.R.
+# Asari 2.1.22 (70e849b), Shuzhao Li and contributors. See inst/ASARI-LICENSE.
+# The blood library contains example compounds from CSM. The HILIC library
+# contains positive-mode authentic standards from the Li lab.
+.asari_build_databases <- function(source_dir, output_dir = "inst/extdata") {
+    if (!requireNamespace("jsonlite", quietly = TRUE)) {
+        stop("Install jsonlite to rebuild the Asari databases.", call. = FALSE)
+    }
+
+    libraries <- c("core_blood_metabolites_20250212", "v3_authlib2024_hilicpos")
+    databases <- lapply(libraries, function(name) {
+        path <- file.path(source_dir, paste0(name, ".json"))
+        lines <- readLines(path, encoding = "UTF-8", warn = FALSE)
+        # Asari encodes some missing fields as bare Python NaN values.
+        lines <- gsub('("[^"]+":[[:space:]]*)NaN([[:space:]]*[,}])', '\\1null\\2', lines)
+        entries <- jsonlite::fromJSON(paste(lines, collapse = "\n"))
+        if (!is.data.frame(entries) || !"id" %in% names(entries) ||
+            anyNA(entries$id) || anyDuplicated(entries$id)) {
+            stop("Expected unique, non-missing compound IDs in ", path, call. = FALSE)
+        }
+        entries
+    })
+
+    dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+    paths <- file.path(output_dir, paste0(libraries, ".rds"))
+    for (i in seq_along(paths)) {
+        saveRDS(databases[[i]], paths[i], compress = "xz", version = 2)
+    }
+    invisible(paths)
+}
