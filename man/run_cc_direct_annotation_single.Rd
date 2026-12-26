@@ -11,7 +11,8 @@ run_cc_direct_annotation_single(
   ion_mode = "POS",
   method = c("PB", "mCPBA", "DMDS"),
   ms2_tol = 0.02,
-  top_n = 20
+  top_n = 20,
+  methylene_interrupted = TRUE
 )
 }
 \arguments{
@@ -26,6 +27,8 @@ run_cc_direct_annotation_single(
 \item{method}{"PB", "mCPBA" or "DMDS"}
 
 \item{ms2_tol}{Fragment m/z tolerance (Da)}
+
+\item{methylene_interrupted}{If FALSE, other double-bond patterns, conjugated ones included, are also tried}
 
 \item{top_n}{Number of ranked candidates to return (NULL for all)}
 }

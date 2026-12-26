@@ -1,3 +1,12 @@
+#' @rawNamespace export(find_derivatization_pairs_hybrid_ms2)
+#' @rawNamespace export(find_derivatization_pairs_hybrid_ms2_split)
+#' @rawNamespace export(run_cc_annotation_pipeline)
+#' @rawNamespace export(run_cc_annotation_pipeline_split)
+#' @rawNamespace export(run_cc_direct_annotation_single)
+#' @rawNamespace export(run_cc_direct_annotation_batch)
+#' @rawNamespace importFrom(data.table,data.table,as.data.table,rbindlist,copy,setnames,set,fcase)
+NULL
+
 
 
 #' Centralized MS2 Diagnostic Rule Dictionary for Lipid Classes
@@ -450,6 +459,8 @@ check_headgroup_presence <- function(lipid_annotation, ms2_spec, precursor_mz,
   main_class <- strsplit(trimws(lipid_annotation), " ")[[1]][1]
   #cat("main class is ==> ", main_class, "\n")
   # Load rules dictionary
+  # [[1]] on a matrix is one number, so take the m/z column of a data frame
+  ms2_spec <- as.data.frame(ms2_spec)
   rules <- get_lipid_rules()
   
   # Find applicable rules for this lipid class AND current ionization mode
@@ -1570,9 +1581,22 @@ find_derivatization_pairs_ms1_only <- function(input_data,
   # ------------------------------------------------------------------------------
   # 4. ROUTE B: IN-SILICO MULTI-CHAIN PREDICTION ENGINE
   # ------------------------------------------------------------------------------
-  generate_biological_isomers <- function(chain_carbons, db_count) {
+  generate_biological_isomers <- function(chain_carbons, db_count, methylene_interrupted = TRUE) {
     isomers <- list()
     if (db_count == 0 || chain_carbons < 4) return(isomers)
+    
+    # Any arrangement without cumulated (adjacent) double bonds, conjugated ones included
+    if (!methylene_interrupted && db_count > 1) {
+      positions <- 4:(chain_carbons - 2)
+      if (length(positions) < db_count) return(isomers)
+      if (choose(length(positions) - db_count + 1, db_count) > 5000) {
+        stop("Too many non-methylene-interrupted candidates for a ", chain_carbons, ":", db_count, " chain.")
+      }
+      for (pos in utils::combn(positions, db_count, simplify = FALSE)) {
+        if (all(diff(pos) >= 2)) isomers[[paste0("Delta_", paste(pos, collapse = ","))]] <- pos
+      }
+      return(isomers)
+    }
     
     if (db_count == 1) {
       valid_starts <- 4:(chain_carbons - 2)
@@ -1592,47 +1616,106 @@ find_derivatization_pairs_ms1_only <- function(input_data,
     return(isomers)
   }
   
-  unroll_sum_composition <- function(total_c, total_db, min_chain = 10, max_chain = 32) {
-    valid_combinations <- list()
+  # Number of acyl chains of a lipid class, used when the name gives only the sum composition
+  .cc_chain_count <- function(lipid_class) {
+    x <- toupper(lipid_class)
+    # whole class names: CE is not Cer, MG is not MGDG, FA is not FAHFA
+    if (grepl("^(OX|ETHER)?(FA|LPC|LPE|LPG|LPI|LPS|LPA|LYSOP[CEGISA]|MG|CE|CAR|ACCA|SPB|SPH|DHSPH|PHYTOSPH)$", x)) return(1L)
+    if (grepl("^(OX|ETHER)?(TG|CL|MLCL|DLCL|HBMP|AHEXCER)$", x)) return(3L)
+    2L
+  }
+  
+  # Chain ids must be unique: two identical chains keep separate double-bond hypotheses
+  .cc_chain_ids <- function(carbons, dbs) {
+    ids <- sprintf("FA%d:%d", carbons, dbs)
+    dup <- duplicated(ids) | duplicated(ids, fromLast = TRUE)
+    ids[dup] <- paste0(ids[dup], "#", seq_along(ids)[dup])
+    ids
+  }
+  
+  unroll_sum_composition <- function(total_c, total_db, lipid_class = "Unknown",
+                                     min_chain = 10, max_chain = 32) {
+    n_chains <- .cc_chain_count(lipid_class)
+    single <- function() {
+      stats::setNames(list(data.table(chain_id = sprintf("FA%d:%d", total_c, total_db),
+                                      carbons = total_c, db_count = total_db)),
+                      sprintf("Single_C%d:%d", total_c, total_db))
+    }
+    if (n_chains == 1L || total_c < 2 * min_chain) return(single())
+    # Three or more chains cannot be guessed from the sum composition
+    if (n_chains > 2L) return(list())
     
-    # 拦截判定：仅当总碳数大于等于两条最小链之和时，才尝试进行双链拆解
-    # 对于 FA 10:1 (total_c = 10)，这里 10 < 24，直接跳过循环，完美避免报错
-    if (total_c >= (min_chain * 2)) {
-      for (c1 in seq(min_chain, min(max_chain, total_c - min_chain), by = 2)) {
-        c2 <- total_c - c1
-        
-        if (c2 %% 2 != 0 || c2 < min_chain || c2 > max_chain || c1 > c2) next
-        
-        for (db1 in 0:total_db) {
-          db2 <- total_db - db1
-          
-          if (db1 > 6 || db2 > 6) next
-          if (db1 > 0 && c1 < (db1 * 3 + 3)) next 
-          if (db2 > 0 && c2 < (db2 * 3 + 3)) next
-          
-          combo_dt <- data.table(
-            chain_id = c(sprintf("FA%d:%d", c1, db1), sprintf("FA%d:%d", c2, db2)),
-            carbons = c(c1, c2),
-            db_count = c(db1, db2)
-          )
-          label <- sprintf("C%d:%d_C%d:%d", c1, db1, c2, db2)
-          valid_combinations[[label]] <- combo_dt
-        }
+    valid_combinations <- list()
+    for (c1 in seq(min_chain, floor(total_c / 2))) {
+      c2 <- total_c - c1
+      if (c1 > max_chain || c2 > max_chain) next
+      # an even total is read as two even chains; an odd total has exactly one odd chain
+      if (total_c %% 2 == 0 && c1 %% 2 != 0) next
+      for (db1 in 0:total_db) {
+        db2 <- total_db - db1
+        if (db1 > 6 || db2 > 6) next
+        if (db1 > 0 && c1 < (db1 * 3 + 3)) next
+        if (db2 > 0 && c2 < (db2 * 3 + 3)) next
+        if (c1 == c2 && db1 > db2) next
+        valid_combinations[[sprintf("C%d:%d_C%d:%d", c1, db1, c2, db2)]] <- data.table(
+          chain_id = .cc_chain_ids(c(c1, c2), c(db1, db2)),
+          carbons = c(c1, c2), db_count = c(db1, db2))
       }
     }
-    
-    # Fallback for mono-acyl lipids (FA, LPC, LPE, etc.) or if sum logic fails
-    if (length(valid_combinations) == 0) {
-      combo_dt <- data.table(
-        chain_id = sprintf("FA%d:%d", total_c, total_db),
-        carbons = total_c, 
-        db_count = total_db
-      )
-      valid_combinations[[sprintf("Single_C%d:%d", total_c, total_db)]] <- combo_dt
-    }
-    
-    return(valid_combinations)
+    valid_combinations
   }
+  
+  # All double-bond hypotheses of one chain combination; swapping two identical chains
+  # gives the same spectrum, so only one of the two orders is kept
+  .cc_isomer_grid <- function(chains_dt, methylene_interrupted = TRUE) {
+    hyp <- list()
+    for (i in seq_len(nrow(chains_dt))) {
+      hyp[[chains_dt$chain_id[i]]] <- if (chains_dt$db_count[i] > 0) {
+        generate_biological_isomers(chains_dt$carbons[i], chains_dt$db_count[i], methylene_interrupted)
+      } else {
+        list("Saturated" = numeric(0))
+      }
+    }
+    if (any(lengths(hyp) == 0)) return(list())
+    if (prod(lengths(hyp)) > 20000) stop("Too many double-bond candidates for this lipid.")
+    grid <- expand.grid(hyp, stringsAsFactors = FALSE)
+    rows <- lapply(seq_len(nrow(grid)), function(r) {
+      x <- as.list(grid[r, , drop = FALSE]); names(x) <- names(hyp); lapply(x, function(v) unlist(v))
+    })
+    type <- sub("#.*$", "", names(hyp))
+    key <- vapply(rows, function(x) {
+      paste(sort(paste(type, vapply(x, paste, "", collapse = ","))), collapse = ";")
+    }, "")
+    rows[!duplicated(key)]
+  }
+  
+  # Double bonds counted from the methyl end, one entry per unsaturated chain ("n-9", "n-6,9").
+  # The diagnostic fragments depend on these, not on which chain carries them.
+  .cc_omega_label <- function(hypothesis, chains_dt) {
+    x <- vapply(seq_len(nrow(chains_dt)), function(i) {
+      pos <- hypothesis[[chains_dt$chain_id[i]]]
+      if (length(pos)) paste0("n-", paste(sort(chains_dt$carbons[i] - pos), collapse = ",")) else ""
+    }, "")
+    paste(sort(x[nzchar(x)]), collapse = " + ")
+  }
+  
+  # Diagnostic C=C fragments of a theoretical spectrum found in the measured one
+  .cc_diagnostic_hits <- function(exp_spec, theo_spec, mz_tol = 0.02) {
+    measured <- as.data.frame(exp_spec)[[1]]
+    mz <- theo_spec$mz[grepl("] (PB|DMDS|mCPBA) ", theo_spec$comment)]
+    c(sum(vapply(mz, function(m) any(abs(measured - m) <= mz_tol), NA)), length(mz))
+  }
+  
+  # Score tiers shared by the direct and the paired-spectra routes
+  .cc_tier <- function(score) {
+    fcase(
+      score >= 50, "Tier 1b (Gold Prediction)",
+      score >= 25, "Tier 2 (Moderate Prediction)",
+      score >= 10, "Tier 3 (Low Prediction)",
+      default = "Tier 4 (Unresolved)"
+    )
+  }
+  
   generate_multichain_theoretical_spectrum <- function(precursor_mz, chains_dt, hypothesis_list, 
                                                        lipid_class = "Unknown",ion_mode = "POS",
                                                        headgroup_mz = NA_real_, method = "PB") {
@@ -1687,55 +1770,50 @@ find_derivatization_pairs_ms1_only <- function(input_data,
   #' Predict and Score Theoretical C=C Isomers against Experimental MS2
   predict_and_score_cc_isomers <- function(exp_ms2, precursor_mz, total_c, total_db,
                                            lipid_class = "Unknown",ion_mode = "POS",
-                                           headgroup_mz = NA_real_, method = "PB") {
-    # Step 1: Unroll generic "PC 48:6" into potential diacyl topologies
-    chain_hypotheses <- unroll_sum_composition(total_c, total_db)
+                                           headgroup_mz = NA_real_, method = "PB",
+                                           chains_dt = NULL) {
+    # Step 1: chains given in the name, else unroll the sum composition
+    chain_hypotheses <- if (!is.null(chains_dt)) list(Explicit = chains_dt) else
+      unroll_sum_composition(total_c, total_db, lipid_class)
     
     if (length(chain_hypotheses) == 0) {
-      return("Prediction Failed: No valid biological chains generated")
+      return("Unresolved / chain composition needed")
     }
     
     results <- list()
     
-    # Step 2: Iterate over all possible chain length combinations
+    # Step 2-5: score every double-bond hypothesis of every chain combination
     for (combo_name in names(chain_hypotheses)) {
       chains_dt <- chain_hypotheses[[combo_name]]
-      db_hypotheses <- list()
-      
-      # Step 3: Generate positional isomers for each chain
-      for (i in 1:nrow(chains_dt)) {
-        c_id <- chains_dt$chain_id[i]
-        if (chains_dt$db_count[i] > 0) {
-          db_hypotheses[[c_id]] <- generate_biological_isomers(chains_dt$carbons[i], chains_dt$db_count[i])
-        } else {
-          db_hypotheses[[c_id]] <- list("Saturated" = numeric(0))
-        }
-      }
-      
-      # Step 4: Create a grid of all topological combinations
-      isomer_grid <- expand.grid(db_hypotheses, stringsAsFactors = FALSE)
-      
-      # Step 5: Generate theoretical spectrum for each combination and match
-      for (row_idx in 1:nrow(isomer_grid)) {
-        current_test <- as.list(isomer_grid[row_idx, , drop = FALSE])
-        names(current_test) <- names(db_hypotheses)
-        
+      for (current_test in .cc_isomer_grid(chains_dt)) {
         theo_spec <- generate_multichain_theoretical_spectrum(precursor_mz, chains_dt, current_test, lipid_class, ion_mode, headgroup_mz, method)
-        score <- calculate_spectral_match(as.data.table(exp_ms2), theo_spec)
+        score <- calculate_spectral_match(copy(as.data.table(exp_ms2)), theo_spec)
         
         specific_label <- paste(sapply(names(current_test), function(x) {
-          paste0(x, "(", paste(current_test[[x]], collapse = ","), ")")
+          paste0(sub("#.*$", "", x), "(", paste(current_test[[x]], collapse = ","), ")")
         }), collapse = " | ")
         
-        results[[length(results) + 1]] <- data.table(Topology = paste(combo_name, specific_label, sep = " -> "), Score = round(score * 100, 2))
+        results[[length(results) + 1]] <- data.table(Topology = paste(combo_name, specific_label, sep = " -> "), Score = round(score * 100, 2),
+                                                     Omega = .cc_omega_label(current_test, chains_dt),
+                                                     Hits = .cc_diagnostic_hits(exp_ms2, theo_spec)[1])
       }
     }
+    
+    if (length(results) == 0) return("Unresolved / no valid C=C candidates")
     
     # Step 6: Rank candidates
     final_results <- rbindlist(results)
     final_results <- final_results[order(-Score)]
     
     if (nrow(final_results) == 0 || final_results$Score[1] < 10) return("Unresolved / Score Too Low")
+    if (final_results$Hits[1] == 0) return("Unresolved / no diagnostic C=C fragment")
+    tied <- final_results[Score == Score[1]]
+    if (nrow(tied) > 1) {
+      if (length(unique(tied$Omega)) > 1) {
+        return(sprintf("Unresolved / %d candidates tie (Cosine: %.2f)", nrow(tied), tied$Score[1]))
+      }
+      return(sprintf("Predicted: %s, chain assignment not resolved (Cosine: %.2f)", tied$Omega[1], tied$Score[1]))
+    }
     return(sprintf("Predicted: %s (Cosine: %.2f)", final_results$Topology[1], final_results$Score[1]))
   }
   
@@ -1745,6 +1823,8 @@ find_derivatization_pairs_ms1_only <- function(input_data,
   check_headgroup_presence2 <- function(lipid_annotation, ms2_spec, precursor_mz, ion_mode = "POS", mz_tol = 0.02) {
     if (is.null(ms2_spec) || nrow(ms2_spec) == 0 || is.na(lipid_annotation) || lipid_annotation == "") return(FALSE)
     main_class <- strsplit(trimws(lipid_annotation), " ")[[1]][1]
+    # [[1]] on a matrix is one number, so take the m/z column of a data frame
+    ms2_spec <- as.data.frame(ms2_spec)
     rules <- get_lipid_rules()
     
     for (rule in rules) {
@@ -1766,8 +1846,9 @@ find_derivatization_pairs_ms1_only <- function(input_data,
     
     result <- list(engine_used = "None", cc_position = "Unknown", confidence = "Tier 4 (MS1 Only)")
     
-    total_c <- extract_carbons(ms1_pair$native_class) 
-    total_db <- extract_db_count(ms1_pair$native_class)
+    parsed <- tryCatch(.parse_lipid_name_chains(ms1_pair$native_class), error = function(e) NULL)
+    total_c <- if (is.null(parsed)) 0 else parsed$total_c
+    total_db <- if (is.null(parsed)) 0 else parsed$total_db
     
     # Pre-fetch theoretical headgroup m/z for prediction module (if class known)
     # Looked up from the headgroup dictionary (NA if the class is not covered)
@@ -1796,19 +1877,28 @@ find_derivatization_pairs_ms1_only <- function(input_data,
     
     # ROUTE B: In-Silico Prediction (Deriv MS2 only, or Route A fallback)
     if (has_deriv && total_c > 0 && total_db > 0) {
-      pred_result <- predict_and_score_cc_isomers(
+      # one lipid that cannot be enumerated must not stop the other pairs
+      pred_result <- tryCatch(predict_and_score_cc_isomers(
         exp_ms2 = spec_deriv, precursor_mz = ms1_pair$deriv_mz, 
         total_c = total_c, total_db = total_db, 
         lipid_class = lipid_class,ion_mode = ion_mode,
-        headgroup_mz = headgroup_mz_val, method = method
-      )
+        headgroup_mz = headgroup_mz_val, method = method,
+        chains_dt = parsed$chains_dt
+      ), error = function(e) paste("Unresolved /", conditionMessage(e)))
       
-      if (grepl("Predicted", pred_result)) {
+      if (grepl("^Predicted", pred_result)) {
         result$engine_used <- "Route B: In-Silico Prediction"
         result$cc_position <- pred_result
-        result$confidence <- "Tier 1b (Gold Prediction)"
+        result$confidence <- .cc_tier(as.numeric(sub(".*Cosine: ([0-9.]+).*", "\\1", pred_result)))
         return(result)
       }
+    }
+    
+    if (has_deriv && total_c > 0 && total_db > 0 && grepl("^Unresolved", pred_result)) {
+      result$engine_used <- "Route B: In-Silico Prediction"
+      result$cc_position <- pred_result
+      result$confidence <- "Tier 4 (Unresolved)"
+      return(result)
     }
     
     # ROUTE C: Native Headgroup Check Only (Missing Deriv MS2)
@@ -1921,10 +2011,7 @@ find_derivatization_pairs_ms1_only <- function(input_data,
     explicit <- length(carbons) > 1
     chains_dt <- NULL
     if (explicit) {
-      ids <- sprintf("FA%d:%d", carbons, dbs)
-      dup <- duplicated(ids) | duplicated(ids, fromLast = TRUE)
-      ids[dup] <- paste0(ids[dup], "#", seq_along(ids)[dup])
-      chains_dt <- data.table(chain_id = ids, carbons = carbons, db_count = dbs)
+      chains_dt <- data.table(chain_id = .cc_chain_ids(carbons, dbs), carbons = carbons, db_count = dbs)
     }
     list(class = lipid_class, chains_dt = chains_dt,
          total_c = sum(carbons), total_db = sum(dbs))
@@ -1942,11 +2029,15 @@ find_derivatization_pairs_ms1_only <- function(input_data,
   #' @param method "PB", "mCPBA" or "DMDS"
   #' @param ms2_tol Fragment m/z tolerance (Da)
   #' @param top_n Number of ranked candidates to return (NULL for all)
+  #' @param methylene_interrupted If FALSE, other double-bond patterns, conjugated ones included, are also tried
   #' @return data.table in the layout of run_cc_annotation_pipeline: native_class, deriv_mz,
-  #'   cc_engine, cc_position, cc_confidence, plus cc_score and cc_rank (one row per candidate)
+  #'   cc_engine, cc_position, cc_confidence, plus cc_score and cc_rank (one row per candidate),
+  #'   cc_margin (top score minus the next distinct one), cc_omega (positions from the methyl end)
+  #'   and cc_diagnostic (diagnostic C=C fragments found / expected)
   run_cc_direct_annotation_single <- function(lipid_name, ms2_deriv, precursor_mz = NULL,
                                               ion_mode = "POS", method = c("PB", "mCPBA", "DMDS"),
-                                              ms2_tol = 0.02, top_n = 20) {
+                                              ms2_tol = 0.02, top_n = 20,
+                                              methylene_interrupted = TRUE) {
     method <- match.arg(method)
     ion_mode <- toupper(ion_mode)
     
@@ -1972,31 +2063,17 @@ find_derivatization_pairs_ms1_only <- function(input_data,
     chain_hypotheses <- if (!is.null(parsed$chains_dt)) {
       list(Explicit = parsed$chains_dt)
     } else {
-      unroll_sum_composition(parsed$total_c, parsed$total_db)
+      unroll_sum_composition(parsed$total_c, parsed$total_db, lipid_class)
     }
     
     results <- list()
     for (combo_name in names(chain_hypotheses)) {
       chains_dt <- chain_hypotheses[[combo_name]]
-      db_hypotheses <- list()
-      for (i in seq_len(nrow(chains_dt))) {
-        c_id <- chains_dt$chain_id[i]
-        db_hypotheses[[c_id]] <- if (chains_dt$db_count[i] > 0) {
-          generate_biological_isomers(chains_dt$carbons[i], chains_dt$db_count[i])
-        } else {
-          list("Saturated" = numeric(0))
-        }
-      }
-      if (any(lengths(db_hypotheses) == 0)) next
-      
-      isomer_grid <- expand.grid(db_hypotheses, stringsAsFactors = FALSE)
-      for (row_idx in seq_len(nrow(isomer_grid))) {
-        current_test <- as.list(isomer_grid[row_idx, , drop = FALSE])
-        names(current_test) <- names(db_hypotheses)
-        
+      for (current_test in .cc_isomer_grid(chains_dt, methylene_interrupted)) {
         theo_spec <- generate_multichain_theoretical_spectrum(precursor_mz, chains_dt, current_test,
                                                               lipid_class, ion_mode, headgroup_mz_val, method)
         score <- calculate_spectral_match(copy(exp_ms2), theo_spec, mz_tol = ms2_tol)
+        hits <- .cc_diagnostic_hits(exp_ms2, theo_spec, ms2_tol)
         
         label <- paste(vapply(names(current_test), function(x) {
           pos <- unlist(current_test[[x]])
@@ -2005,7 +2082,9 @@ find_derivatization_pairs_ms1_only <- function(input_data,
         
         results[[length(results) + 1]] <- data.table(
           topology = if (combo_name == "Explicit") label else paste(combo_name, label, sep = " -> "),
-          cc_score = round(score * 100, 2))
+          cc_score = round(score * 100, 2),
+          cc_omega = .cc_omega_label(current_test, chains_dt),
+          hits = hits[1], expected = hits[2])
       }
     }
     
@@ -2013,23 +2092,32 @@ find_derivatization_pairs_ms1_only <- function(input_data,
       return(data.table(native_class = lipid_name, deriv_mz = precursor_mz,
                         cc_engine = "Direct In-Silico Prediction",
                         cc_position = "No valid C=C candidates generated",
-                        cc_confidence = "Tier 4 (Unresolved)", cc_score = NA_real_, cc_rank = NA_integer_))
+                        cc_confidence = "Tier 4 (Unresolved)", cc_score = NA_real_, cc_rank = NA_integer_,
+                     cc_margin = NA_real_, cc_omega = "", cc_diagnostic = ""))
     }
     
     final <- rbindlist(results)[order(-cc_score)]
+    # margin to the next candidate, and ties for the top, are taken before truncation
+    n_tied <- sum(final$cc_score == final$cc_score[1])
+    same_omega <- length(unique(final$cc_omega[seq_len(n_tied)])) == 1
+    margin <- if (nrow(final) > n_tied) round(final$cc_score[1] - final$cc_score[n_tied + 1], 2) else NA_real_
     if (!is.null(top_n)) final <- head(final, top_n)
     final[, cc_rank := seq_len(.N)]
-    final[, cc_confidence := fcase(
-      cc_score >= 50, "Tier 1b (Gold Prediction)",
-      cc_score >= 25, "Tier 2 (Moderate Prediction)",
-      cc_score >= 10, "Tier 3 (Low Prediction)",
-      default = "Tier 4 (Unresolved)"
-    )]
+    final[, cc_confidence := .cc_tier(cc_score)]
+    # Ties: the positions stand when every tied candidate has the same ones from the methyl end
+    if (n_tied > 1) {
+      final[cc_score == cc_score[1], cc_confidence := if (same_omega)
+        paste0(cc_confidence, "; chain assignment not resolved") else
+          sprintf("Tier 4 (Unresolved: %d-way tie)", n_tied)]
+    }
+    # Headgroup and precursor peaks alone say nothing about the double bonds
+    final[expected > 0 & hits == 0, cc_confidence := "Tier 4 (Unresolved: no diagnostic fragment)"]
     
     data.table(native_class = lipid_name, deriv_mz = precursor_mz,
                cc_engine = "Direct In-Silico Prediction",
                cc_position = final$topology, cc_confidence = final$cc_confidence,
-               cc_score = final$cc_score, cc_rank = final$cc_rank)
+               cc_score = final$cc_score, cc_rank = final$cc_rank, cc_margin = margin,
+               cc_omega = final$cc_omega, cc_diagnostic = paste0(final$hits, "/", final$expected))
   }
   
   #' Batch version of run_cc_direct_annotation_single
@@ -2043,7 +2131,8 @@ find_derivatization_pairs_ms1_only <- function(input_data,
   #'   A lipid that fails returns a one-row table with the error message in cc_position.
   run_cc_direct_annotation_batch <- function(lipid_name, ms2_deriv, precursor_mz = NULL,
                                              ion_mode = "POS", method = c("PB", "mCPBA", "DMDS"),
-                                             ms2_tol = 0.02, top_n = 20) {
+                                             ms2_tol = 0.02, top_n = 20,
+                                             methylene_interrupted = TRUE) {
     method <- match.arg(method)
     n <- length(lipid_name)
     if (n == 0) stop("lipid_name is empty!")
@@ -2059,13 +2148,15 @@ find_derivatization_pairs_ms1_only <- function(input_data,
         run_cc_direct_annotation_single(
           lipid_name = lipid_name[i], ms2_deriv = ms2_deriv[[i]],
           precursor_mz = if (is.null(precursor_mz)) NULL else precursor_mz[i],
-          ion_mode = ion_mode, method = method, ms2_tol = ms2_tol, top_n = top_n),
+          ion_mode = ion_mode, method = method, ms2_tol = ms2_tol, top_n = top_n,
+          methylene_interrupted = methylene_interrupted),
         error = function(e) {
           data.table(native_class = lipid_name[i],
                      deriv_mz = if (is.null(precursor_mz)) NA_real_ else precursor_mz[i],
                      cc_engine = "Direct In-Silico Prediction",
                      cc_position = paste("Error:", conditionMessage(e)),
-                     cc_confidence = "Tier 4 (Unresolved)", cc_score = NA_real_, cc_rank = NA_integer_)
+                     cc_confidence = "Tier 4 (Unresolved)", cc_score = NA_real_, cc_rank = NA_integer_,
+                     cc_margin = NA_real_, cc_omega = "", cc_diagnostic = "")
         })
     })
     names(res) <- make.unique(as.character(lipid_name))

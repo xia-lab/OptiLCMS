@@ -2004,7 +2004,8 @@ PerformLipidSpecDeconvolution <- function(mSet = NULL,
   lv <- names(counts)
   draw <- function() {
     pct <- counts / sum(counts) * 100
-    cols <- c("#2E7D32", "#66BB6A", "#FFA726", "#BDBDBD")
+    cols <- c("Level 2a/3a" = "#2E7D32", "Level 3b" = "#66BB6A", "m/z only" = "#90CAF9",
+              "Level 4" = "#FFA726", "Level 5" = "#BDBDBD")[lv]
     op <- graphics::par(mar = c(4.5, 6.5, 3, 2))
     on.exit(graphics::par(op))
     mids <- graphics::barplot(rev(pct), horiz = TRUE, names.arg = rev(lv), col = rev(cols),
@@ -2147,7 +2148,10 @@ PerformLipidsResultSummary <- function(complete_feature_file,
 #' an annotation level to every aligned feature, mirroring \code{PerformLipidsResultSummary}:
 #' \itemize{
 #'   \item Level 2a/3a: annotation supported by an MS/MS match (\code{MS/MS matched} is True)
-#'   \item Level 3b: compound-level name without MS/MS support (names prefixed "no MS2:" or "low score:")
+#'   \item Level 3b: compound-level name without an MS/MS match that MS-DIAL does not mark as m/z only
+#'   \item m/z only: accurate-mass suggestions (annotation tag 5xx, or a name prefixed "no MS2:" or
+#'     "low score:" when the export has no tag column). These are not annotations: the name is
+#'     returned in \code{suggestion} and \code{annotation} is empty
 #'   \item Level 4: no name ("Unknown") but a formula is available
 #'   \item Level 5: everything else (Unknown, no formula)
 #' }
@@ -2157,7 +2161,7 @@ PerformLipidsResultSummary <- function(complete_feature_file,
 #' @param plot Logical, whether to draw and save the level distribution bar chart.
 #' @param plot_file Path of the plot image (.png or .pdf). Default is the output csv path with extension "_levels.png".
 #' @return Invisibly, a data.frame with columns mz, mzmin, mzmax, rt (seconds), rtmin, rtmax,
-#'   annotation, level, plus adduct, formula, ontology and alignment_id.
+#'   annotation, level, plus adduct, formula, ontology, alignment_id and suggestion.
 #'   MS-DIAL does not report mzmin/mzmax/rtmin/rtmax, so these are NA.
 #' @export
 PerformMSDIALLidpidSummary <- function(msdial_file,
@@ -2176,7 +2180,8 @@ PerformMSDIALLidpidSummary <- function(msdial_file,
   miss <- setdiff(need, hdr_cols)
   if (length(miss) > 0) stop("Missing expected MS-DIAL columns: ", paste(miss, collapse = ", "))
   
-  dat <- data.table::fread(msdial_file, skip = hdr - 1, sep = "\t", select = need,
+  tag_col <- grep("^Annotation tag", hdr_cols, value = TRUE)[1]
+  dat <- data.table::fread(msdial_file, skip = hdr - 1, sep = "\t", select = c(need, stats::na.omit(tag_col)),
                            colClasses = "character", quote = "", data.table = FALSE,
                            na.strings = NULL)
   
@@ -2189,10 +2194,16 @@ PerformMSDIALLidpidSummary <- function(msdial_file,
   frm <- trimws(dat[["Formula"]])
   has_formula <- !is.na(frm) & frm != "" & tolower(frm) != "null" & tolower(frm) != "unknown"
   
+  # Accurate-mass suggestions are kept apart from annotations
+  mz_only <- grepl("^(no MS2|low score):", nm)
+  if (!is.na(tag_col)) mz_only <- mz_only | grepl("^5[0-9]{2}$", trimws(dat[[tag_col]]))
+  mz_only <- mz_only & !is_unknown & !msms
+  
   level <- ifelse(!is_unknown & msms, "Level 2a/3a",
+           ifelse(mz_only, "m/z only",
            ifelse(!is_unknown, "Level 3b",
-           ifelse(has_formula, "Level 4", "Level 5")))
-  annotation <- ifelse(!is_unknown, clean_nm, ifelse(has_formula, frm, ""))
+           ifelse(has_formula, "Level 4", "Level 5"))))
+  annotation <- ifelse(mz_only, "", ifelse(!is_unknown, clean_nm, ifelse(has_formula, frm, "")))
   
   clean_na <- function(x) { x <- trimws(x); x[is.na(x) | tolower(x) == "null"] <- ""; x }
   out <- data.frame(
@@ -2201,11 +2212,12 @@ PerformMSDIALLidpidSummary <- function(msdial_file,
     annotation = annotation, level = level,
     adduct = clean_na(dat[["Adduct type"]]), formula = ifelse(has_formula, frm, ""),
     ontology = clean_na(dat[["Ontology"]]), alignment_id = dat[["Alignment ID"]],
+    suggestion = ifelse(mz_only, clean_nm, ""),
     stringsAsFactors = FALSE)
   
   utils::write.csv(out, output_file, row.names = FALSE)
   message("MS-DIAL annotation summary saved to: ", output_file)
-  lv <- c("Level 2a/3a", "Level 3b", "Level 4", "Level 5")
+  lv <- c("Level 2a/3a", "Level 3b", "m/z only", "Level 4", "Level 5")
   counts <- as.integer(table(factor(out$level, levels = lv)))
   names(counts) <- lv
   print(counts)

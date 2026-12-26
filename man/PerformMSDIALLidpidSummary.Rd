@@ -22,7 +22,7 @@ PerformMSDIALLidpidSummary(
 }
 \value{
 Invisibly, a data.frame with columns mz, mzmin, mzmax, rt (seconds), rtmin, rtmax,
-annotation, level, plus adduct, formula, ontology and alignment_id.
+annotation, level, plus adduct, formula, ontology, alignment_id and suggestion.
 MS-DIAL does not report mzmin/mzmax/rtmin/rtmax, so these are NA.
 }
 \description{
@@ -31,7 +31,9 @@ few sample-information rows above the header row starting with "Alignment ID") a
 an annotation level to every aligned feature, mirroring \code{PerformLipidsResultSummary}:
 \itemize{
 \item Level 2a/3a: annotation supported by an MS/MS match (\code{MS/MS matched} is True)
-\item Level 3b: compound-level name without MS/MS support (names prefixed "no MS2:" or "low score:")
+\item Level 3b: compound-level name without an MS/MS match that MS-DIAL does not mark as m/z only
+  \item m/z only: accurate-mass suggestions (annotation tag 5xx, or a name prefixed "no MS2:" or
+    "low score:"); the name is returned in \code{suggestion} and \code{annotation} is empty
 \item Level 4: no name ("Unknown") but a formula is available
 \item Level 5: everything else (Unknown, no formula)
 }
