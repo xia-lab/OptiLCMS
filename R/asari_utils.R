@@ -249,7 +249,8 @@ PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_or
 #' tail, rounded down. Only scans with retained signal contribute.
 #' @param scan_windows MS1 acquisition windows. "auto" uses varying scan window
 #' limits from file metadata. When limits equal observed m/z extrema, only
-#' clearly separated ranges trigger segmented processing.
+#' clearly separated ranges or repeated bands with distinct lower and
+#' upper edges trigger automatic splitting.
 #' "full" disables window handling. Alternatively supply a two-column numeric
 #' matrix of inclusive lower and upper m/z limits in MS1 acquisition order.
 #' The rows repeat from the start of each file.
@@ -287,16 +288,7 @@ PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_or
 PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_order = "auto",
                                          intensity_method = "max", scan_windows = "auto",
                                          overlap_method = "midpoint") {
-    fractions <- c(midpoint = 0.5, lower = 1, upper = 0)
-    if (is.character(overlap_method) && length(overlap_method) == 1L &&
-        overlap_method %in% c(names(fractions), "combine")) {
-        fraction <- if (overlap_method == "combine") NULL else fractions[[overlap_method]]
-    } else if (is.numeric(overlap_method) && length(overlap_method) == 1L &&
-               is.finite(overlap_method) && overlap_method >= 0 && overlap_method <= 1) {
-        fraction <- overlap_method
-    } else {
-        stop("overlap_method must be midpoint, lower, upper, combine, or a number from 0 to 1")
-    }
+    fraction <- .dims_overlap_fraction(overlap_method)
     choices <- c("max", "mean", "median", "trimmed_mean", "sum")
     if (!is.character(intensity_method) || length(intensity_method) != 1L ||
         !intensity_method %in% choices)
@@ -360,43 +352,61 @@ PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sampl
     mSet
 }
 
+# Both DIMS workflows use the same ownership convention.
+.dims_overlap_fraction <- function(overlap_method) {
+    fractions <- c(midpoint = 0.5, lower = 1, upper = 0)
+    if (is.character(overlap_method) && length(overlap_method) == 1L &&
+        overlap_method %in% c(names(fractions), "combine"))
+        return(if (overlap_method == "combine") NULL else fractions[[overlap_method]])
+    if (is.numeric(overlap_method) && length(overlap_method) == 1L &&
+        is.finite(overlap_method) && overlap_method >= 0 && overlap_method <= 1)
+        return(overlap_method)
+    stop("overlap_method must be midpoint, lower, upper, combine, or a number from 0 to 1")
+}
+
 # One row per acquired MS1 scan, in the same order as the extracted spectra.
 .asari_dims_windows <- function(spec, metadata, indices, fraction = NULL) {
-    observed <- FALSE
     n <- length(indices)
     if (identical(spec, "full")) return(NULL)
     if (identical(spec, "auto")) {
         fields <- c("scanWindowLowerLimit", "scanWindowUpperLimit")
         if (!all(fields %in% names(metadata))) return(NULL)
         w <- as.matrix(metadata[indices, fields, drop = FALSE])
-        if (!is.numeric(w) || any(!is.finite(w)) || any(w[,1] < 0 | w[,1] >= w[,2]) ||
-            nrow(unique(w)) == 1L) return(NULL)
-        # mzXML can expose only the observed extrema. Require well-separated
-        # ranges to distinguish segmented scans from drifting full-scan edges.
-        if (all(c("lowMZ", "highMZ") %in% names(metadata)) &&
-            isTRUE(all(w[,1] == metadata$lowMZ[indices] & w[,2] == metadata$highMZ[indices]))) {
-            margin <- 0.1 * (w[,2] - w[,1])
-            # Ignore isolated outliers in longer acquisitions.
-            k <- floor(n / 10) + 1L
-            if (sort(w[,1] + margin, decreasing = TRUE)[k] <= sort(w[,2] - margin)[k])
-                return(NULL)
-            observed <- TRUE
-        }
-    } else {
-        if (is.data.frame(spec)) spec <- as.matrix(spec)
-        if (!is.matrix(spec) || !is.numeric(spec) || ncol(spec) != 2L || !nrow(spec) ||
-            any(!is.finite(spec)) || any(spec[,1] < 0 | spec[,1] >= spec[,2]))
-            stop("scan_windows must be 'auto', 'full', or a two-column matrix of lower and upper m/z limits")
-        w <- spec[rep_len(seq_len(nrow(spec)), n), , drop = FALSE]
+        if (!is.numeric(w) || any(!is.finite(w)) || any(w[,1] < 0 | w[,1] >= w[,2]))
+            return(NULL)
+        observed <- all(c("lowMZ", "highMZ") %in% names(metadata)) &&
+            isTRUE(all(w[,1] == metadata$lowMZ[indices] & w[,2] == metadata$highMZ[indices]))
+        return(.dims_auto_windows(w, observed, fraction))
     }
+    if (is.data.frame(spec)) spec <- as.matrix(spec)
+    if (!is.matrix(spec) || !is.numeric(spec) || ncol(spec) != 2L || !nrow(spec) ||
+        any(!is.finite(spec)) || any(spec[,1] < 0 | spec[,1] >= spec[,2]))
+        stop("scan_windows must be 'auto', 'full', or a two-column matrix of lower and upper m/z limits")
+    w <- spec[rep_len(seq_len(nrow(spec)), n), , drop = FALSE]
     storage.mode(w) <- "double"
-    .asari_split_windows(w, fraction, observed)
+    .asari_split_windows(w, fraction)
+}
+
+# mzXML can expose only the observed extrema. Distinguish segmented scans
+# from drifting full-scan edges, ignoring isolated outliers in longer files.
+.dims_auto_windows <- function(w, observed, fraction) {
+    if (nrow(unique(w)) <= 1L) return(NULL)
+    storage.mode(w) <- "double"
+    require_repeats <- FALSE
+    if (observed) {
+        margin <- 0.1 * (w[,2] - w[,1])
+        k <- floor(nrow(w) / 10) + 1L
+        require_repeats <- sort(w[,1] + margin, decreasing = TRUE)[k] <=
+                           sort(w[,2] - margin)[k]
+        if (require_repeats && (is.null(fraction) || nrow(w) < 4L)) return(NULL)
+    }
+    .asari_split_windows(w, fraction, observed, require_repeats)
 }
 
 # Apply ownership to both peak selection and the scan-count denominator.
 # The native reader uses inclusive limits. Move just the excluded endpoint
 # by one representable double so an ion on a boundary is counted once.
-.asari_split_windows <- function(w, fraction, observed = FALSE) {
+.asari_split_windows <- function(w, fraction, observed = FALSE, require_repeats = FALSE) {
     # Pad observed outer limits for header rounding, but use the actual
     # metadata to locate the split so that padding cannot move the midpoint.
     bounds <- w
@@ -417,6 +427,20 @@ PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sampl
         same <- shared >= 0.8 * pmax(width[-1], width[-length(width)])
     }
     group <- cumsum(c(TRUE, !same))
+    if (require_repeats) {
+        # Broad overlaps can look like a single full scan. Require at least
+        # two scans per band and a gap between bands larger than the drift
+        # within either band, independently at both acquisition edges.
+        if (length(unique(group)) < 2L || any(tabulate(group) < 2L)) return(NULL)
+        distinct <- function(edge) {
+            low <- as.numeric(tapply(edge, group, min))
+            high <- as.numeric(tapply(edge, group, max))
+            drift <- high - low
+            n <- length(low)
+            all(low[-1] - high[-n] > pmax(drift[-1], drift[-n]))
+        }
+        if (!distinct(lo) || !distinct(hi)) return(NULL)
+    }
     if (group[length(group)] == 1L) return(w)
     first <- which(!duplicated(group))
     last <- which(!duplicated(group, fromLast = TRUE))
