@@ -253,6 +253,11 @@ PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_or
 #' "full" disables window handling. Alternatively supply a two-column numeric
 #' matrix of inclusive lower and upper m/z limits in MS1 acquisition order.
 #' The rows repeat from the start of each file.
+#' @param overlap_method How to assign overlapping m/z ranges. "midpoint" (default)
+#' splits the overlap equally. "lower" or "upper" assigns the entire overlap
+#' to the lower or higher m/z window. A number from 0 to 1 specifies the
+#' fraction assigned to the lower window. "combine" keeps both observations
+#' for intensity_method, preserving the previous behavior.
 #' @details Uses the Rcpp mass-track extraction and mass-grid construction of
 #' PerformAsariPeakProfiling. Settings are ppm (5, alias mz_tolerance_ppm),
 #' correction_tolerance_ppm (1), min_timepoints (6), min_intensity_threshold
@@ -261,7 +266,16 @@ PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_or
 #' For segmented acquisitions, detections need not be consecutive. The default
 #' minimum is six or the number of MS1 scans covering that mass, whichever is
 #' smaller. An explicit min_timepoints (at least one) is enforced as supplied.
-#' Overlapping windows contribute separate observations to the same track.
+#' Windows are ordered by m/z within each file before filtering. For windows
+#' 100-205 and 200-300, the default keeps m/z below 202.5 from the first
+#' window and m/z at or above 202.5 from the second. Only the assigned side
+#' contributes to scan coverage. There is no fallback to the other side if
+#' the assigned signal is absent or below threshold. Repeated scans of a
+#' window remain eligible. When only observed extrema are available, ranges
+#' sharing at least 80 percent of the wider range are treated as repeats.
+#' For nested ranges the function warns and combines windows for that file.
+#' Use explicit scan_windows for consistent boundaries across files.
+#' Inspect mSet@params$asari$effective_windows for the limits used per scan.
 #' Only detections passing the intensity filters enter the summary.
 #' No chromatographic peak detection or retention time alignment is performed.
 #' @return An mSet with peakfilling$asari$features and peakfilling$asari$area.
@@ -271,7 +285,18 @@ PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_or
 #' @seealso \code{\link{PerformAsariPeakProfiling}}
 #' @export
 PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_order = "auto",
-                                         intensity_method = "max", scan_windows = "auto") {
+                                         intensity_method = "max", scan_windows = "auto",
+                                         overlap_method = "midpoint") {
+    fractions <- c(midpoint = 0.5, lower = 1, upper = 0)
+    if (is.character(overlap_method) && length(overlap_method) == 1L &&
+        overlap_method %in% c(names(fractions), "combine")) {
+        fraction <- if (overlap_method == "combine") NULL else fractions[[overlap_method]]
+    } else if (is.numeric(overlap_method) && length(overlap_method) == 1L &&
+               is.finite(overlap_method) && overlap_method >= 0 && overlap_method <= 1) {
+        fraction <- overlap_method
+    } else {
+        stop("overlap_method must be midpoint, lower, upper, combine, or a number from 0 to 1")
+    }
     choices <- c("max", "mean", "median", "trimmed_mean", "sum")
     if (!is.character(intensity_method) || length(intensity_method) != 1L ||
         !intensity_method %in% choices)
@@ -281,8 +306,11 @@ PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sampl
                  "merge_complementary_rows")
     if (length(Params) && !all(names(Params) %in% allowed))
         stop("Unsupported DIMS setting. See ?PerformAsariDIMSPeakProfiling")
-    .asari_profile(mSet, Params, ncore, sample_order, dims = TRUE, intensity_method = intensity_method,
-                   scan_windows = scan_windows)
+    result <- .asari_profile(mSet, Params, ncore, sample_order, dims = TRUE,
+                             intensity_method = intensity_method, scan_windows = scan_windows,
+                             overlap_fraction = fraction)
+    result@params$asari$overlap_method <- overlap_method
+    result
 }
 
 .asari_dims_store <- function(mSet, p, samples, grid, processing) {
@@ -333,7 +361,8 @@ PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sampl
 }
 
 # One row per acquired MS1 scan, in the same order as the extracted spectra.
-.asari_dims_windows <- function(spec, metadata, indices) {
+.asari_dims_windows <- function(spec, metadata, indices, fraction = NULL) {
+    observed <- FALSE
     n <- length(indices)
     if (identical(spec, "full")) return(NULL)
     if (identical(spec, "auto")) {
@@ -351,9 +380,7 @@ PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sampl
             k <- floor(n / 10) + 1L
             if (sort(w[,1] + margin, decreasing = TRUE)[k] <= sort(w[,2] - margin)[k])
                 return(NULL)
-            # Text headers can be rounded relative to binary centroid values.
-            w[,1] <- pmax(0, w[,1] * (1 - 1e-6))
-            w[,2] <- w[,2] * (1 + 1e-6)
+            observed <- TRUE
         }
     } else {
         if (is.data.frame(spec)) spec <- as.matrix(spec)
@@ -363,11 +390,63 @@ PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sampl
         w <- spec[rep_len(seq_len(nrow(spec)), n), , drop = FALSE]
     }
     storage.mode(w) <- "double"
+    .asari_split_windows(w, fraction, observed)
+}
+
+# Apply ownership to both peak selection and the scan-count denominator.
+# The native reader uses inclusive limits. Move just the excluded endpoint
+# by one representable double so an ion on a boundary is counted once.
+.asari_split_windows <- function(w, fraction, observed = FALSE) {
+    # Pad observed outer limits for header rounding, but use the actual
+    # metadata to locate the split so that padding cannot move the midpoint.
+    bounds <- w
+    if (observed) {
+        w[,1] <- pmax(0, w[,1] * (1 - 1e-6))
+        w[,2] <- w[,2] * (1 + 1e-6)
+    }
+    if (is.null(fraction) || nrow(w) < 2L) return(w)
+    ord <- order(bounds[,1], bounds[,2])
+    lo <- bounds[ord,1]
+    hi <- bounds[ord,2]
+    # Repeated scans of one band share a boundary. Observed centroid extrema
+    # can shift between cycles, even with identical instrument settings.
+    same <- diff(lo) == 0 & diff(hi) == 0
+    if (observed) {
+        width <- hi - lo
+        shared <- pmin(hi[-1], hi[-length(hi)]) - lo[-1]
+        same <- shared >= 0.8 * pmax(width[-1], width[-length(width)])
+    }
+    group <- cumsum(c(TRUE, !same))
+    if (group[length(group)] == 1L) return(w)
+    first <- which(!duplicated(group))
+    last <- which(!duplicated(group, fromLast = TRUE))
+    left <- lo[first]
+    right <- if (observed) as.numeric(tapply(hi, group, max)) else hi[last]
+    if (any(diff(left) <= 0 | diff(right) <= 0)) {
+        warning("Nested DIMS windows cannot be split without losing coverage. Combining this file's windows.")
+        return(w)
+    }
+    k <- which(left[-1] <= right[-length(right)])
+    if (!length(k)) return(w)
+    start <- left[k+1L]
+    end <- right[k]
+    cut <- start + fraction * (end - start)
+    lower <- rep(-Inf, length(left))
+    upper <- rep(Inf, length(left))
+    if (fraction == 1) {
+        upper[k] <- end
+        lower[k+1L] <- end + end * (0.625 * .Machine$double.eps)
+    } else {
+        upper[k] <- cut - cut * (0.5 * .Machine$double.eps)
+        lower[k+1L] <- cut
+    }
+    w[ord,1] <- pmax(w[ord,1], lower[group])
+    w[ord,2] <- pmin(w[ord,2], upper[group])
     w
 }
 
 .asari_profile <- function(mSet, Params, ncore, sample_order, dims, intensity_method = NULL,
-                           scan_windows = "full") {
+                           scan_windows = "full", overlap_fraction = NULL) {
     direct <- is.character(mSet)
     if (direct) mSet <- .asari_import(mSet)
     if (!methods::is(mSet, "mSet") || !length(mSet@rawOnDisk))
@@ -385,8 +464,10 @@ PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sampl
     if (dims) {
         if (any(lengths(indices) == 0L)) stop("Each DIMS sample needs MS1 scans")
         metadata <- Biobase::fData(raw)
-        for (s in seq_along(jobs))
-            jobs[[s]]$windows <- .asari_dims_windows(scan_windows, metadata, indices[[s]])
+        for (s in seq_along(jobs)) {
+            jobs[[s]]$windows <- .asari_dims_windows(scan_windows, metadata, indices[[s]],
+                                                    overlap_fraction)
+        }
         p$scan_windows <- scan_windows
         p$windowed_samples <- vapply(jobs, function(job) !is.null(job$windows), logical(1))
         p$adaptive_timepoints <- is.null(Params$min_timepoints)
@@ -437,6 +518,7 @@ PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sampl
         }
     }
     if (dims) {
+        p$effective_windows <- lapply(jobs, function(job) job$windows)
         p$intensity_method <- intensity_method
         return(.asari_dims_store(mSet, p, samples, grid, processing))
     }
