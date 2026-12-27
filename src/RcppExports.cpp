@@ -468,6 +468,53 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// infusionCandidates
+List infusionCandidates(List pool, NumericVector rt, List config, double minimum, double gap, double bw, Function modes);
+RcppExport SEXP _OptiLCMS_infusionCandidates(SEXP poolSEXP, SEXP rtSEXP, SEXP configSEXP, SEXP minimumSEXP, SEXP gapSEXP, SEXP bwSEXP, SEXP modesSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< List >::type pool(poolSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type rt(rtSEXP);
+    Rcpp::traits::input_parameter< List >::type config(configSEXP);
+    Rcpp::traits::input_parameter< double >::type minimum(minimumSEXP);
+    Rcpp::traits::input_parameter< double >::type gap(gapSEXP);
+    Rcpp::traits::input_parameter< double >::type bw(bwSEXP);
+    Rcpp::traits::input_parameter< Function >::type modes(modesSEXP);
+    rcpp_result_gen = Rcpp::wrap(infusionCandidates(pool, rt, config, minimum, gap, bw, modes));
+    return rcpp_result_gen;
+END_RCPP
+}
+// infusionRegions
+List infusionRegions(IntegerVector order, NumericVector mass, IntegerVector sample, double ppm, Function resolve);
+RcppExport SEXP _OptiLCMS_infusionRegions(SEXP orderSEXP, SEXP massSEXP, SEXP sampleSEXP, SEXP ppmSEXP, SEXP resolveSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< IntegerVector >::type order(orderSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type mass(massSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type sample(sampleSEXP);
+    Rcpp::traits::input_parameter< double >::type ppm(ppmSEXP);
+    Rcpp::traits::input_parameter< Function >::type resolve(resolveSEXP);
+    rcpp_result_gen = Rcpp::wrap(infusionRegions(order, mass, sample, ppm, resolve));
+    return rcpp_result_gen;
+END_RCPP
+}
+// infusionMatrix
+NumericMatrix infusionMatrix(List bins, NumericVector mz, IntegerVector sample, NumericVector intensity, int files);
+RcppExport SEXP _OptiLCMS_infusionMatrix(SEXP binsSEXP, SEXP mzSEXP, SEXP sampleSEXP, SEXP intensitySEXP, SEXP filesSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< List >::type bins(binsSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type mz(mzSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type sample(sampleSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type intensity(intensitySEXP);
+    Rcpp::traits::input_parameter< int >::type files(filesSEXP);
+    rcpp_result_gen = Rcpp::wrap(infusionMatrix(bins, mz, sample, intensity, files));
+    return rcpp_result_gen;
+END_RCPP
+}
 // lipidomics_get_isotope_pattern_cpp
 NumericMatrix lipidomics_get_isotope_pattern_cpp(std::string db_path, int lipid_index);
 RcppExport SEXP _OptiLCMS_lipidomics_get_isotope_pattern_cpp(SEXP db_pathSEXP, SEXP lipid_indexSEXP) {
@@ -904,7 +951,6 @@ BEGIN_RCPP
 END_RCPP
 }
 
-RcppExport SEXP R_set_obiwarp(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP binYonX(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP binYonX_multi(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP breaks_on_nBins(SEXP, SEXP, SEXP, SEXP);
@@ -915,6 +961,7 @@ RcppExport SEXP getMZ(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP impute_with_linear_interpolation(SEXP, SEXP);
 RcppExport SEXP impute_with_linear_interpolation_base(SEXP, SEXP, SEXP);
 RcppExport SEXP massifquant(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+RcppExport SEXP R_set_obiwarp(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 
 static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_DecoSpectra", (DL_FUNC) &_OptiLCMS_DecoSpectra, 9},
@@ -944,6 +991,9 @@ static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_PerformDDADeco", (DL_FUNC) &_OptiLCMS_PerformDDADeco, 19},
     {"_OptiLCMS_PerformLipidDDADeco", (DL_FUNC) &_OptiLCMS_PerformLipidDDADeco, 19},
     {"_OptiLCMS_PerformDIADeco", (DL_FUNC) &_OptiLCMS_PerformDIADeco, 11},
+    {"_OptiLCMS_infusionCandidates", (DL_FUNC) &_OptiLCMS_infusionCandidates, 7},
+    {"_OptiLCMS_infusionRegions", (DL_FUNC) &_OptiLCMS_infusionRegions, 5},
+    {"_OptiLCMS_infusionMatrix", (DL_FUNC) &_OptiLCMS_infusionMatrix, 5},
     {"_OptiLCMS_lipidomics_get_isotope_pattern_cpp", (DL_FUNC) &_OptiLCMS_lipidomics_get_isotope_pattern_cpp, 2},
     {"_OptiLCMS_lipid_cache_source_open_cpp", (DL_FUNC) &_OptiLCMS_lipid_cache_source_open_cpp, 2},
     {"_OptiLCMS_lipid_cache_source_next_cpp", (DL_FUNC) &_OptiLCMS_lipid_cache_source_next_cpp, 2},
@@ -973,7 +1023,6 @@ static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_RectUnique", (DL_FUNC) &_OptiLCMS_RectUnique, 6},
     {"_OptiLCMS_continuousPtsAboveThreshold", (DL_FUNC) &_OptiLCMS_continuousPtsAboveThreshold, 5},
     {"_OptiLCMS_continuousPtsAboveThresholdIdx", (DL_FUNC) &_OptiLCMS_continuousPtsAboveThresholdIdx, 5},
-    {"R_set_obiwarp",                         (DL_FUNC) &R_set_obiwarp,                         18},
     {"binYonX",                               (DL_FUNC) &binYonX,                               14},
     {"binYonX_multi",                         (DL_FUNC) &binYonX_multi,                         14},
     {"breaks_on_nBins",                       (DL_FUNC) &breaks_on_nBins,                        4},
@@ -984,6 +1033,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"impute_with_linear_interpolation",      (DL_FUNC) &impute_with_linear_interpolation,       2},
     {"impute_with_linear_interpolation_base", (DL_FUNC) &impute_with_linear_interpolation_base,  3},
     {"massifquant",                           (DL_FUNC) &massifquant,                           14},
+    {"R_set_obiwarp",                         (DL_FUNC) &R_set_obiwarp,                         18},
     {NULL, NULL, 0}
 };
 

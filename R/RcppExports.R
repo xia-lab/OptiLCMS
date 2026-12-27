@@ -167,6 +167,18 @@ PerformDIADeco <- function(pm, swath, scant1, scant2, scanms1, scanms2, pkw_min,
     .Call(`_OptiLCMS_PerformDIADeco`, pm, swath, scant1, scant2, scanms1, scanms2, pkw_min, ppm2, sn, span, filt)
 }
 
+infusionCandidates <- function(pool, rt, config, minimum, gap, bw, modes) {
+    .Call(`_OptiLCMS_infusionCandidates`, pool, rt, config, minimum, gap, bw, modes)
+}
+
+infusionRegions <- function(order, mass, sample, ppm, resolve) {
+    .Call(`_OptiLCMS_infusionRegions`, order, mass, sample, ppm, resolve)
+}
+
+infusionMatrix <- function(bins, mz, sample, intensity, files) {
+    .Call(`_OptiLCMS_infusionMatrix`, bins, mz, sample, intensity, files)
+}
+
 lipidomics_get_isotope_pattern_cpp <- function(db_path, lipid_index) {
     .Call(`_OptiLCMS_lipidomics_get_isotope_pattern_cpp`, db_path, lipid_index)
 }
