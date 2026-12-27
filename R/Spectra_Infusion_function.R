@@ -1,958 +1,637 @@
-#' PerformInfusionImport
+#' Import MS1 scans for direct or flow injection analysis
 #'
-#' @param filesPath Character vector, paths to mass spectrometry data files.
-#'
-#' @return mSet Object
+#' @param filesPath Character vector of MS files with unique basenames.
+#' @return An mSet with MS1 spectra, retention times and file names in MSnData.
 #' @export
-#'
-#' @examples todo
-PerformInfusionImport <- function(filesPath = NA){
-   
-   require(mzR)
-   
-   msFiles_list <- lapply(filesPath, function(x){mzR::openMSfile(x, backend = "pwiz")})
-   pks_list <- lapply(msFiles_list, mzR::spectra)
-   hdr_list <- lapply(msFiles_list, mzR::header)
-   
-   # Process ion mode (1 is positive, 0 is negative)
-   all_polarities <- sapply(1:length(filesPath), function(x){
-     unique(hdr_list[[x]][["polarity"]])
-   })
-   ion_mode <- unique(unlist(all_polarities))
-   if(length(ion_mode)>1){
-     stop("Scans with mutiple polarities are not allowed! Please keep one polarity at a time!")
-   }
-   
-   # Split scanrts_ms1, scanrts_ms2, scan_ms1, scan_ms2 based on files' information
-   scanrts_ms1_List = 
-     scan_ms1_List = list();
-   
-   # Process the data of MS1 level
-   scanrts_ms1_List <- lapply(1:length(filesPath), function(x){
-     hdr_list[[x]][["retentionTime"]][hdr_list[[x]][["msLevel"]] == 1]
-   })
-   scan_ms1_idx <- lapply(1:length(filesPath), function(x){
-     hdr_list[[x]][["msLevel"]] == 1
-   })
-   scan_ms1_List <- lapply(1:length(filesPath), function(x){
-     pks_list[[x]][scan_ms1_idx[[x]]]
-   })
-   
-   MSn_data <- list(scanrts_ms1 = scanrts_ms1_List,
-                    scan_ms1 = scan_ms1_List,
-                    fileNames = basename(filesPath))
-   
-   #if(is.null(mSet)){
-   mSet <- new("mSet")
-   mSet@MSnData <- MSn_data
-   return(mSet)
- }
- 
+PerformInfusionImport <- function(filesPath = NA) {
+    if (!is.character(filesPath) || !length(filesPath) || anyNA(filesPath) ||
+        any(!file.exists(filesPath)) || any(dir.exists(filesPath)))
+        stop("Provide one or more existing MS files.")
+    if (anyDuplicated(basename(filesPath)))
+        stop("Infusion files must have unique basenames.")
 
-#' PerformInusionFeatureDection
+    read_file <- function(path) {
+        handle <- mzR::openMSfile(path, backend = "pwiz")
+        on.exit(mzR::close(handle))
+        header <- mzR::header(handle)
+        idx <- which(header$msLevel == 1L)
+        if (!length(idx)) stop("No MS1 scans in ", path)
+        scans <- mzR::peaks(handle, idx)
+        if (is.matrix(scans)) scans <- list(scans)
+        list(scans = scans, rt = header$retentionTime[idx],
+             centroided = header$centroided[idx],
+             observed = all(c("lowMZ", "highMZ", "scanWindowLowerLimit",
+                              "scanWindowUpperLimit") %in% names(header)) &&
+                 isTRUE(all(header$lowMZ[idx] == header$scanWindowLowerLimit[idx] &
+                            header$highMZ[idx] == header$scanWindowUpperLimit[idx])),
+             windows = if (all(c("scanWindowLowerLimit", "scanWindowUpperLimit") %in% names(header)))
+                 cbind(header$scanWindowLowerLimit[idx], header$scanWindowUpperLimit[idx]),
+             polarity = unique(header$polarity[idx]))
+    }
+    files <- lapply(unname(filesPath), read_file)
+    polarity <- unlist(lapply(files, "[[", "polarity"))
+    if (length(unique(polarity[!is.na(polarity)])) > 1L)
+        stop("MS1 scans must have a single polarity.")
+
+    mSet <- methods::new("mSet")
+    mSet@MSnData <- list(scanrts_ms1 = lapply(files, "[[", "rt"),
+                         scan_windows = lapply(files, "[[", "windows"),
+                         window_extrema = vapply(files, "[[", logical(1), "observed"),
+                         centroided = lapply(files, "[[", "centroided"),
+                         scan_ms1 = lapply(files, "[[", "scans"),
+                         fileNames = basename(filesPath))
+    mSet
+}
+
+.infusion_number <- function(x, name, integer = FALSE) {
+    if (!is.numeric(x) || length(x) != 1L || !is.finite(x) || x < 0 ||
+        (integer && x != floor(x)))
+        stop(name, " must be a non-negative ", if (integer) "integer." else "number.")
+}
+
+.infusion_groups <- function(groups, files) {
+    if (is.null(groups)) return(rep("all", length(files)))
+    if (is.data.frame(groups) || is.matrix(groups)) {
+        if (ncol(groups) != 2L || anyDuplicated(groups[, 1L]))
+            stop("Provide a two-column file/group table with unique files.")
+        groups <- stats::setNames(as.character(groups[, 2L]), groups[, 1L])
+    }
+    if (is.list(groups)) {
+        if (any(lengths(groups) != 1L)) stop("Provide one group per file.")
+        groups <- vapply(groups, as.character, character(1))
+    }
+    if (!is.atomic(groups) || length(groups) != length(files))
+        stop("Provide one group per file.")
+    if (!is.null(names(groups))) groups <- groups[match(files, names(groups))]
+    if (anyNA(groups) || any(!nzchar(as.character(groups))))
+        stop("Missing group for one or more files.")
+    as.character(groups)
+}
+
+#' Detect and align infusion peaks across files
 #'
-#' @param mSet mSet Object containing raw infusion MS data.
-#' @param method Character, peak detection method ("cwt" or "KDE").
-#' @param noise Numeric, noise threshold for peak detection.
-#' @param snthresh Numeric, signal-to-noise threshold.
-#' @param ppm Numeric, mass accuracy in ppm.
-#' @param scales Numeric vector, wavelet scales for CWT method.
-#' @param ncores Integer, number of CPU cores to use.
-#' @param groups Character vector or list specifying sample grouping (default NULL).
+#' @param mSet An mSet returned by PerformInfusionImport.
+#' @param method "cwt" for profile spectra or "KDE" for centroid spectra.
+#' @param noise Intensity floor. NA uses zero for CWT. KDE estimates a floor
+#'   per scan from the lower decile of positive intensities, shrinking toward
+#'   100 in sparse or flat scans. Set explicitly for calibrated data.
+#' @param snthresh Minimum signal-to-noise ratio.
+#' @param ppm Positive mass tolerance in ppm. Caps both the mass span of
+#'   a KDE candidate and the maximum pairwise mass difference for alignment.
+#' @param mode KDE acquisition mode, "DIMS" or "FIA".
+#' @param minScans Required supporting scans, consecutive for FIA. NULL uses
+#'   two scans, or one when only one DIMS scan covers that mass.
+#' @param minScanFraction Minimum proportion of covering scans supporting a DIMS ion.
+#' @param bandwidth Optional positive KDE bandwidth in ppm, at most ppm.
+#'   Changing this does not change preliminary grouping.
+#' @param valleyRatio Propose a split when the density at a valley is at most
+#'   this fraction of the smaller adjacent maximum. Zero disables valley
+#'   splitting. Distinct same-scan centroids always remain separate.
+#' @param scan_windows As in [PerformAsariDIMSPeakProfiling()], use "auto"
+#'   for MS1 header limits, "full" to ignore window limits, or a two-column
+#'   numeric matrix of lower and upper m/z bounds in acquisition order.
+#'   Matrix rows repeat from the beginning of each file. When headers give
+#'   observed extrema, "auto" splits clearly separated ranges or repeated
+#'   bands with distinct lower and upper edges. Use explicit bounds for
+#'   reproducible cut points across files with drifting observed extrema.
+#' @param overlap_method "midpoint" assigns the lower half of each overlap
+#'   to the lower m/z window and the midpoint and above to the higher window.
+#'   "lower" or "upper" assigns the entire overlap to that window. A number
+#'   from 0 to 1 specifies the lower window's fraction. "combine" retains
+#'   both observations for the existing intensity calculation.
+#' @details
+#' Ownership is based on m/z, independent of scan order and intensity.
+#' For windows 100-205 and 200-300 the default split is 202.5. There is
+#' no fallback to the unassigned window. Repeated scans of a window remain
+#' eligible. Nested windows are combined with a warning.
+#' KDE uses the original overlapping observations for mass calibration,
+#' then applies the assigned limits to detection and scan coverage. CWT
+#' selects detected peaks by apex m/z. Inspect the assigned bounds in
+#' `mSet@params$infusion$effective_windows`. For KDE, each file's
+#' `MSnData$infusion_qc` entry reports the number of pooled observations
+#' removed by the overlap rule in `excluded_by_window`.
 #'
-#' @return mSet Object
+#' KDE pools centroids within each file. Exact duplicate masses in one scan
+#' use the highest intensity. For automatic noise estimation the log-scale
+#' weight of the lower decile is the smaller of one and (n - 1) / 100 times
+#' the relative increase from the lower decile to the median, with that
+#' relative increase capped at one. The remaining weight goes to 100.
+#'
+#' Inspired by Yu et al. (2009), doi:10.1093/bioinformatics/btp291, the
+#' detector estimates excess small log-mass gaps against an exponential
+#' background. Both use adjacent observations from different scans in
+#' shared mass ranges. The candidate gap is twice the estimated cutoff,
+#' capped at `ppm`. Chains exceeding `ppm` and repeated scan IDs are split
+#' at the largest intervening gap. Without sufficient calibration evidence,
+#' the gap defaults to `ppm` and the error scale and bandwidth to `ppm / 6`.
+#'
+#' The estimated mass error uses the median matched gap divided by
+#' `sqrt(2) * qnorm(0.75)`. Automatic smoothing uses 0.9 times that scale,
+#' bounded between 1 and 25 percent of `ppm`. Intensity-weighted KDE smooths
+#' mass only. Each proposed component must pass the ordinary filters and
+#' have at least two supporting scans. Its mean log mass must differ from
+#' the other component by more than three combined standard errors, using
+#' the larger of the within-component spread and estimated mass error for
+#' each. This is a heuristic separation criterion. If no valley qualifies,
+#' the detector tests the original group intact.
+#'
+#' KDE S/N is a signal-to-floor ratio. DIMS reports the median of supported
+#' scan intensities. FIA integrates the largest contiguous event above a
+#' lower-quintile baseline using scan times in seconds.
+#' `MSnData$infusion_qc` records calibration counts, cutoff, actual gap,
+#' bandwidth, fallback reason, mandatory centroid and span boundaries, and
+#' proposed, accepted (`splits`) and rejected valley counts.
+#' `MSnData$infusion_peaks` contains unaligned per-file peak tables.
+#' @param scales Positive integer wavelet scales for CWT.
+#' @param groups One label per file in input order, optionally named by file,
+#'   or a two-column table of file names and labels. Defaults to one group.
+#' @param ncores Positive integer number of workers (files for KDE, scans for CWT).
+#' @return An mSet with MSnData$peak_matrix containing mzmed (mean m/z),
+#'   mzmin, mzmax and one intensity column per file. Missing peaks are NA.
 #' @export
-PerformInusionFeatureDection <- function(mSet, method = "cwt", noise = NA, 
-                                         snthresh = 3, ppm = 10, 
-                                         scales = c(1,4,9), 
-                                         groups = NULL,
-                                         ncores = 1L){
-  
-  mSet@MSnData$scan_ms1 -> scan_ms1
-  mSet@MSnData[["fileNames"]] -> spec_files;
-  
-  if(ncores == 1L){
-    require("MassSpecWavelet")
-    peaks_list <- rep(list(NA), length(scan_ms1))
-    for(i in 1:length(scan_ms1)){
-      message("Processing spectra file == ", spec_files[i], " == ", appendLF = F)
-      this_file <- scan_ms1[[i]];
-      res <- lapply(1:length(this_file), function(x){
-        #cat(x, "\n")
-        y<-this_file[[x]]
-        ints <- y[,2]
-        mzs <- y[,1]
-        if(method =="cwt"){
-          peaks <- infusionDectectCWT(ints, mzs, scales = scales, snthresh = snthresh)
+PerformDIMSPeakProfiling <- function(mSet, method = "cwt", noise = NA,
+                                     snthresh = 3, ppm = 10, scales = c(1, 4, 9),
+                                     groups = NULL, ncores = 1L,
+                                     mode = "DIMS", minScans = NULL, minScanFraction = 0.1,
+                                     bandwidth = NULL, valleyRatio = 0.7,
+                                     scan_windows = "auto", overlap_method = "midpoint") {
+    files <- mSet@MSnData$fileNames
+    labels <- .infusion_groups(groups, files)
+    windows <- .infusion_windows(mSet@MSnData, scan_windows, overlap_method)
+    detected <- .infusion_detect(mSet, method, noise, snthresh, ppm, scales, ncores,
+                                 mode, minScans, minScanFraction, bandwidth, valleyRatio,
+                                 windows)
+    mSet@params$infusion <- list(scan_windows = scan_windows, overlap_method = overlap_method,
+                                effective_windows = lapply(windows, "[[", "effective"))
+    peaks <- do.call(rbind, detected)
+    if (tolower(method) == "kde") {
+        mSet@MSnData$infusion_qc <- stats::setNames(lapply(detected, attr, "qc"), files)
+        mSet@MSnData$infusion_peaks <- stats::setNames(detected, files)
+        bins <- .infusion_align(peaks, ppm)
+    } else {
+        mSet@MSnData$infusion_qc <- NULL
+        mSet@MSnData$infusion_peaks <- NULL
+        bins <- .infusion_bins(peaks$mz, ppm)
+    }
+    aligned <- infusionMatrix(bins, peaks$mz, peaks$sample, peaks$into, length(files))
+    colnames(aligned) <- c("mzmed", "mzmin", "mzmax", files)
+    mSet@MSnData$peak_matrix <- as.data.frame(aligned, optional = TRUE)
+    mSet@MSnData$infusion_groups <- labels
+    mSet
+}
+
+#' Save detected infusion peaks for one file
+#'
+#' @inheritParams PerformDIMSPeakProfiling
+#' @return Invisibly, the path to the saved single-element list of peak tables.
+#'   The file is named after the input with suffix _peakTable.qs in the working directory.
+#' @export
+PerformIndividualDIMSPeakProfiling <- function(mSet, method = "cwt", noise = NA,
+                                               snthresh = 3, ppm = 10,
+                                               scales = c(1, 4, 9), ncores = 1L,
+                                               mode = "DIMS", minScans = NULL, minScanFraction = 0.1,
+                                               bandwidth = NULL, valleyRatio = 0.7,
+                                               scan_windows = "auto", overlap_method = "midpoint") {
+    if (length(mSet@MSnData$scan_ms1) != 1L) stop("Expected exactly one file.")
+    windows <- .infusion_windows(mSet@MSnData, scan_windows, overlap_method)
+    peaks <- .infusion_detect(mSet, method, noise, snthresh, ppm, scales, ncores,
+                              mode, minScans, minScanFraction, bandwidth, valleyRatio,
+                              windows)
+    stem <- tools::file_path_sans_ext(basename(mSet@MSnData$fileNames))
+    ov_qs_save(peaks, file = paste0(stem, "_peakTable.qs"))
+}
+
+#' Deprecated infusion profiling names
+#'
+#' Use [PerformDIMSPeakProfiling()] to build an aligned feature matrix or
+#' [PerformIndividualDIMSPeakProfiling()] to save a single-file peak table.
+#' @param ... Arguments forwarded to the corresponding profiling function.
+#' @return The return value of the corresponding profiling function.
+#' @rdname infusion-deprecated
+#' @keywords internal
+#' @export
+PerformInusionFeatureDection <- function(...) {
+    .Deprecated("PerformDIMSPeakProfiling")
+    PerformDIMSPeakProfiling(...)
+}
+
+#' @rdname infusion-deprecated
+#' @export
+PerformIndividualInusionFeatureDection <- function(...) {
+    .Deprecated("PerformIndividualDIMSPeakProfiling")
+    PerformIndividualDIMSPeakProfiling(...)
+}
+
+#' Filter aligned infusion features by sample coverage
+#'
+#' @param mSet An mSet with detected infusion features.
+#' @param minFraction Minimum fraction of samples in at least one group.
+#' @param minSamples Minimum total number of samples with a detected peak.
+#' @return An mSet with the filtered MSnData$peak_matrix.
+#' @export
+FormatInfusionFeatureTable <- function(mSet, minFraction = 0.1, minSamples = 0) {
+    .infusion_number(minFraction, "minFraction")
+    .infusion_number(minSamples, "minSamples", TRUE)
+    if (minFraction > 1) stop("minFraction cannot exceed one.")
+    tab <- mSet@MSnData$peak_matrix
+    files <- mSet@MSnData$fileNames
+    if (!length(files) || is.null(tab) || !identical(colnames(tab)[-(1:3)], files))
+        stop("Run PerformDIMSPeakProfiling before formatting.")
+    groups <- .infusion_groups(mSet@MSnData$infusion_groups, files)
+    present <- !is.na(tab[, -(1:3), drop = FALSE])
+    keep <- rep(FALSE, nrow(tab))
+    for (idx in split(seq_along(files), groups))
+        keep <- keep | rowMeans(present[, idx, drop = FALSE]) >= minFraction
+    mSet@MSnData$peak_matrix <- tab[keep & rowSums(present) >= minSamples, , drop = FALSE]
+    mSet
+}
+
+# Sorted endpoints bound every member's deviation from the running mean.
+# This avoids allocating a pairwise distance matrix for repeated scans.
+.infusion_bins <- function(mz, ppm) {
+    if (!length(mz)) return(list())
+    idx <- order(mz)
+    x <- mz[idx]
+    starts <- logical(length(x))
+    first <- 1L
+    center <- x[1L]
+    for (i in seq_along(x)) {
+        candidate <- center + (x[i] - center) / (i - first + 1L)
+        if (max(candidate - x[first], x[i] - candidate) > candidate * ppm * 1e-6) {
+            starts[i] <- TRUE
+            first <- i
+            center <- x[i]
+        } else center <- candidate
+    }
+    unname(split(idx, cumsum(starts)))
+}
+
+.infusion_windows <- function(data, spec, method) {
+    fraction <- .dims_overlap_fraction(method)
+    auto <- identical(spec, "auto")
+    plans <- lapply(seq_along(data$scan_ms1), function(i) {
+        idx <- seq_along(data$scan_ms1[[i]])
+        if (auto) {
+            raw <- data$scan_windows[[i]]
+            if (!is.null(raw)) {
+                if (!is.matrix(raw) || !is.numeric(raw) || !identical(dim(raw), c(length(idx), 2L)))
+                    stop("Invalid MS1 window limits for ", data$fileNames[i])
+                invalid <- !is.finite(raw[,1]) | !is.finite(raw[,2]) |
+                           raw[,1] < 0 | raw[,1] >= raw[,2]
+                raw[invalid, 1L] <- 0
+                raw[invalid, 2L] <- Inf
+            }
         } else {
-          mzdiff <- 500*ppm*1e-6
-          peaks <- infusionDectectKDE(ints, mzs, noise = noise, snthresh = snthresh, ppm = ppm, mzdiff = mzdiff)
+            raw <- .asari_dims_windows(spec, NULL, idx)
         }
-        
-        return(cbind(peaks, sample = x))
-      })
-      
-      peaks_table <- do.call(rbind, res)
-      if(length(which(is.na(peaks_table[,1])))!=0){
-        peaks_table <- peaks_table[-which(is.na(peaks_table[,1])), ]
-      }
-      
-      leng_log <- nrow(peaks_table)
-      if(length(leng_log) == 0){
-        peaks_table <- as.data.frame(t(as.matrix(peaks_table)))
-      } else {
-        peaks_table <- as.data.frame(peaks_table)
-      }
-      
-      message("...", appendLF = F)
-      # need to do a merging of detected peaks within same file - mzCluster
-      res_merged <- do_groupPeaks_mzClustx(peaks_table,
-                                           sampleGroups = rep(1, length(this_file)),
-                                           ppm = ppm,
-                                           absMz = 0,
-                                           minFraction = 0,
-                                           minSamples = 0)
-      
-      res_merged[["featureDefinitions"]] -> merged_peak0
-      res_merged[["peakIndex"]] -> merged_peak_idx
-      col_idx <- which(colnames(peaks_table) == "sn")
-      
-      merged_peak_list <- lapply(merged_peak_idx, function(x){
-        peaks_table_sub<- peaks_table[x,]
-        row_idx <- which.max(peaks_table_sub[,col_idx])[1]
-        return(peaks_table_sub[row_idx,])
-      })
-      merged_peak1 <- do.call(rbind, merged_peak_list)
-      merged_peak1$sample <- i
-      rownames(merged_peak1) <- NULL
-      peaks_list[[i]] <- merged_peak1
-      message(" ... Done!", appendLF = T)
-    }
-  } else {
-    # use multiple cores
-    require("MassSpecWavelet")
-    peaks_list <- rep(list(NA), length(scan_ms1))
-    for(i in 1:length(scan_ms1)){
-      message("Processing spectra file == ", spec_files[i], " == ", appendLF = F)
-      this_file <- scan_ms1[[i]];
-      # res <- bplapply(1:length(this_file), function(x){
-      #   y<-this_file[[x]]
-      #   ints <- y[,2]
-      #   mzs <- y[,1]
-      #   peaks <- infusionDectectCWT(ints, mzs)
-      #   return(cbind(peaks, sample = x))
-      # })
-      require(parallel);
-      cl <- makeCluster(getOption("cl.cores", ncores))
-      clusterExport(cl, c("infusionDectectCWT", "this_file", "infusionDectectKDE",
-                          "noise", "snthresh", "ppm", "scales",
-                          "sumIntos", "maxIntos","do_groupPeaks_mzClustx", ".fix_mz_clust_peaks",
-                          "mzClustGeneric", "mzClust_hclust_cpp", "R_mzClust_hclust_rcpp"), envir = environment())
-      res <- list()
-      
-      if(method =="cwt"){
-        res <- parLapply(cl, 
-                         1:length(this_file), 
-                         function(x){
-                           y<-this_file[[x]]
-                           ints <- y[,2]
-                           mzs <- y[,1]
-                           peaks <- infusionDectectCWT(ints, mzs, scales = scales, snthresh = snthresh)
-                           return(cbind(peaks, sample = x))
-                         })
-      } else {
-        res <- parLapply(cl, 
-                         1:length(this_file), 
-                         function(x){
-                           y<-this_file[[x]]
-                           ints <- y[,2]
-                           mzs <- y[,1]
-                           mzdiff <- 500*ppm*1e-6
-                           peaks <- infusionDectectKDE(ints, mzs, noise = noise, snthresh = snthresh, ppm = ppm, mzdiff = mzdiff)
-                           return(cbind(peaks, sample = x))
-                         })
-      }
-      stopCluster(cl)
-      
-      peaks_table <- do.call(rbind, res)
-      if(length(which(is.na(peaks_table[,1])))!=0){
-        peaks_table <- peaks_table[-which(is.na(peaks_table[,1])), ]
-      }
-      if(nrow(peaks_table)==1){
-        peaks_table <- as.data.frame(t(as.matrix(peaks_table)))
-      } else {
-        peaks_table <- as.data.frame(peaks_table)
-      }
-      
-      message("...", appendLF = F)
-      # need to do a merging of detected peaks within same file - mzCluster
-      res_merged <- do_groupPeaks_mzClustx(peaks_table,
-                                           sampleGroups = rep(1, length(this_file)),
-                                           ppm = ppm,
-                                           absMz = 0,
-                                           minFraction = 0,
-                                           minSamples = 0)
-      
-      res_merged[["featureDefinitions"]] -> merged_peak0
-      res_merged[["peakIndex"]] -> merged_peak_idx
-      col_idx <- which(colnames(peaks_table) == "sn")
-      
-      merged_peak_list <- lapply(merged_peak_idx, function(x){
-        peaks_table_sub<- peaks_table[x,]
-        row_idx <- which.max(peaks_table_sub[,col_idx])[1]
-        return(peaks_table_sub[row_idx,])
-      })
-      merged_peak1 <- do.call(rbind, merged_peak_list)
-      merged_peak1$sample <- i
-      rownames(merged_peak1) <- NULL
-      peaks_list[[i]] <- merged_peak1
-      message(" ... Done!", appendLF = T)
-    }
-  }
-  
-  peaks_list_all <- do.call(rbind, peaks_list)
-  if(length(which(is.na(peaks_list_all$mz)))>0){
-    peaks_list_all <- peaks_list_all[!is.na(peaks_list_all$mz), ]
-  }
-  peaks_list_all <- peaks_list_all[peaks_list_all$sn>= snthresh,]
-
-  # peak grouping across different samples and groups
-  message("MZ alignment across samples .. ", appendLF = F)
-  if(is.null(groups)){
-    sampleGroups_idx <- unique(peaks_list_all$sample)
-  } else {
-    
-    spec_files_nms <- basename(spec_files)
-    sampleGroups_idx <- sapply(peaks_list_all$sample, function(x){
-      sfn <- spec_files_nms[x]
-      idx <- sfn == sampleGroups[,1]
-      sampleGroups[idx, 2]
+        effective <- raw
+        if (auto && !is.null(raw) && !is.null(fraction)) {
+            valid <- which(!invalid)
+            observed <- data$window_extrema[[i]]
+            if (is.null(observed)) {
+                # Objects imported before window_extrema was recorded.
+                observed <- all(vapply(valid, function(j) {
+                    s <- data$scan_ms1[[i]][[j]]
+                    length(s) > 0L && isTRUE(all.equal(range(s[,1], finite = TRUE),
+                                                       unname(raw[j, ])))
+                }, logical(1)))
+            }
+            assigned <- .dims_auto_windows(raw[valid, , drop = FALSE], isTRUE(observed), fraction)
+            if (is.null(assigned)) effective <- NULL else effective[valid, ] <- assigned
+        } else if (!auto && !is.null(raw)) {
+            effective <- .asari_split_windows(raw, fraction)
+        }
+        list(raw = raw, effective = effective, method = method, explicit = !auto,
+             split = !is.null(effective) && !identical(unname(effective), unname(raw)))
     })
-    if(is.list(sampleGroups_idx)){
-      sampleGroups_idx <- unlist(sampleGroups_idx)
-    }
-  }
-  res_merged_files <- do_groupPeaks_mzClustx(peaks_list_all,
-                                       sampleGroups = sampleGroups_idx,
-                                       ppm = ppm,
-                                       absMz = 0,
-                                       minFraction = 0,
-                                       minSamples = 0)
-  message(" Done! ", appendLF = T)
-  
-  peak_mzs <- res_merged_files[["featureDefinitions"]][,c(1:3)]
-  
-  peak_ints_list <- lapply(1:nrow(peak_mzs), function(x){
-    row_idx <- res_merged_files$peakIndex[[x]]
-    peak_sub <- peaks_list_all[row_idx, ]
-    df <- data.frame(matrix(NA, ncol = length(spec_files)))
-    if(any(table(peak_sub$sample)>1)){
-      unique_col_idx <- unique(peak_sub$sample)
-      unique_into_val <- vapply(unique_col_idx, FUN = function(x){
-        vals <- peak_sub$into[x == peak_sub$sample]
-        vals[which.max(vals)]
-        }, double(1L))
-      df[1, unique_col_idx] <- unique_into_val
-    } else {
-      df[1, peak_sub$sample] <- peak_sub$into
-    }
-    df
-  })
-  
-  peak_ints_dt <- do.call(rbind, peak_ints_list)
-  colnames(peak_ints_dt) <- spec_files
-  
-  peak_mzs_dt <- cbind(peak_mzs, peak_ints_dt)
-  mSet@MSnData[["peak_matrix"]] <- peak_mzs_dt;
-  return(mSet)
+    stats::setNames(plans, data$fileNames)
 }
 
-
-
-#' PerformIndividualInusionFeatureDection
-#'
-#' @param mSet mSet Object containing raw infusion MS data.
-#' @param method Character, peak detection method ("cwt" or "KDE").
-#' @param noise Numeric, noise threshold for peak detection.
-#' @param snthresh Numeric, signal-to-noise threshold.
-#' @param ppm Numeric, mass accuracy in ppm.
-#' @param scales Numeric vector, wavelet scales for CWT method.
-#' @param ncores Integer, number of CPU cores to use.
-#'
-#' @return NA
-#' @export
-#'
-#' @examples todo
-PerformIndividualInusionFeatureDection <- function(mSet, method = "cwt", noise = NA, 
-                                         snthresh = 3, ppm = 10, 
-                                         scales = c(1,4,9), 
-                                         ncores = 1L){
-  
-  mSet@MSnData$scan_ms1 -> scan_ms1
-  mSet@MSnData[["fileNames"]] -> spec_files;
-  if(length(scan_ms1)>1){
-    stop("This function cannot be used to perform multiple spectra files.")
-  }
-  if(ncores == 1L){
-    require("MassSpecWavelet")
-    peaks_list <- rep(list(NA), length(scan_ms1))
-    #for(i in 1:length(scan_ms1)){
-    i = 1;
-      message("Processing spectra file == ", spec_files[i], " == ", appendLF = F)
-      this_file <- scan_ms1[[i]];
-      res <- lapply(1:length(this_file), function(x){
-        #cat(x, "\n")
-        y<-this_file[[x]]
-        ints <- y[,2]
-        mzs <- y[,1]
-        if(method =="cwt"){
-          peaks <- infusionDectectCWT(ints, mzs, scales = scales, snthresh = snthresh)
-        } else {
-          mzdiff <- 500*ppm*1e-6
-          peaks <- infusionDectectKDE(ints, mzs, noise = noise, snthresh = snthresh, ppm = ppm, mzdiff = mzdiff)
+.infusion_detect <- function(mSet, method, noise, snthresh, ppm, scales, ncores,
+                             mode, minScans, minScanFraction, bandwidth, valleyRatio,
+                             windows) {
+    scans <- mSet@MSnData$scan_ms1
+    files <- mSet@MSnData$fileNames
+    if (!is.list(scans) || !length(scans) || length(scans) != length(files) ||
+        anyDuplicated(files) || anyNA(files) || any(!lengths(scans)))
+        stop("Expected MS1 scans and a unique name for each file.")
+    method <- tolower(method)
+    if (length(method) != 1L || !method %in% c("cwt", "kde")) stop("Expected cwt or KDE.")
+    .infusion_number(ppm, "ppm")
+    .infusion_number(snthresh, "snthresh")
+    .infusion_number(ncores, "ncores", TRUE)
+    if (!ncores) stop("ncores must be positive.")
+    if (!ppm) stop("ppm must be positive.")
+    if (method == "kde") {
+        if (any(unlist(mSet@MSnData$centroided) == FALSE, na.rm = TRUE))
+            stop("KDE requires centroid MS1 spectra. Centroid profile data first.")
+        mode <- match.arg(toupper(mode), c("DIMS", "FIA"))
+        if (!is.null(minScans)) {
+            .infusion_number(minScans, "minScans", TRUE)
+            if (!minScans) stop("minScans must be positive.")
         }
-        
-        return(cbind(peaks, sample = x))
-      })
-      
-      peaks_table <- do.call(rbind, res)
-      if(length(which(is.na(peaks_table[,1])))!=0){
-        peaks_table <- peaks_table[-which(is.na(peaks_table[,1])), ]
-      }
-      
-      if(nrow(peaks_table)==1){
-        peaks_table <- as.data.frame(t(as.matrix(peaks_table)))
-      } else {
-        peaks_table <- as.data.frame(peaks_table)
-      }
-      
-      message("...", appendLF = F)
-      # need to do a merging of detected peaks within same file - mzCluster
-      res_merged <- do_groupPeaks_mzClustx(peaks_table,
-                                           sampleGroups = rep(1, length(this_file)),
-                                           ppm = ppm,
-                                           absMz = 0,
-                                           minFraction = 0,
-                                           minSamples = 0)
-      
-      res_merged[["featureDefinitions"]] -> merged_peak0
-      res_merged[["peakIndex"]] -> merged_peak_idx
-      col_idx <- which(colnames(peaks_table) == "sn")
-      
-      merged_peak_list <- lapply(merged_peak_idx, function(x){
-        peaks_table_sub<- peaks_table[x,]
-        row_idx <- which.max(peaks_table_sub[,col_idx])[1]
-        return(peaks_table_sub[row_idx,])
-      })
-      merged_peak1 <- do.call(rbind, merged_peak_list)
-      merged_peak1$sample <- i
-      rownames(merged_peak1) <- NULL
-      peaks_list[[i]] <- merged_peak1
-      message(" ... Done!", appendLF = T)
-    #}
-  } else {
-    # use multiple cores
-    require("MassSpecWavelet")
-    peaks_list <- rep(list(NA), length(scan_ms1))
-    #for(i in 1:length(scan_ms1)){
-    i = 1;
-      message("Processing spectra file == ", spec_files[i], " == ", appendLF = F)
-      this_file <- scan_ms1[[i]];
-      # res <- bplapply(1:length(this_file), function(x){
-      #   y<-this_file[[x]]
-      #   ints <- y[,2]
-      #   mzs <- y[,1]
-      #   peaks <- infusionDectectCWT(ints, mzs)
-      #   return(cbind(peaks, sample = x))
-      # })
-      require(parallel);
-      cl <- makeCluster(getOption("cl.cores", ncores))
-      clusterExport(cl, c("infusionDectectCWT", "this_file", "infusionDectectKDE",
-                          "noise", "snthresh", "ppm", "scales",
-                          "sumIntos", "maxIntos","do_groupPeaks_mzClustx", ".fix_mz_clust_peaks",
-                          "mzClustGeneric", "mzClust_hclust_cpp", "R_mzClust_hclust_rcpp"), envir = environment())
-      res <- list()
-      
-      if(method =="cwt"){
-        res <- parLapply(cl, 
-                         1:length(this_file), 
-                         function(x){
-                           y<-this_file[[x]]
-                           ints <- y[,2]
-                           mzs <- y[,1]
-                           peaks <- infusionDectectCWT(ints, mzs, scales = scales, snthresh = snthresh)
-                           return(cbind(peaks, sample = x))
-                         })
-      } else {
-        res <- parLapply(cl, 
-                         1:length(this_file), 
-                         function(x){
-                           y<-this_file[[x]]
-                           ints <- y[,2]
-                           mzs <- y[,1]
-                           mzdiff <- 500*ppm*1e-6
-                           peaks <- infusionDectectKDE(ints, mzs, noise = noise, snthresh = snthresh, ppm = ppm, mzdiff = mzdiff)
-                           return(cbind(peaks, sample = x))
-                         })
-      }
-      stopCluster(cl)
-      
-      peaks_table <- do.call(rbind, res)
-      if(length(which(is.na(peaks_table[,1])))!=0){
-        peaks_table <- peaks_table[-which(is.na(peaks_table[,1])), ]
-      }
-      if(nrow(peaks_table)==1){
-        peaks_table <- as.data.frame(t(as.matrix(peaks_table)))
-      } else {
-        peaks_table <- as.data.frame(peaks_table)
-      }
-      
-      message("...", appendLF = F)
-      # need to do a merging of detected peaks within same file - mzCluster
-      res_merged <- do_groupPeaks_mzClustx(peaks_table,
-                                           sampleGroups = rep(1, length(this_file)),
-                                           ppm = ppm,
-                                           absMz = 0,
-                                           minFraction = 0,
-                                           minSamples = 0)
-      
-      res_merged[["featureDefinitions"]] -> merged_peak0
-      res_merged[["peakIndex"]] -> merged_peak_idx
-      col_idx <- which(colnames(peaks_table) == "sn")
-      
-      merged_peak_list <- lapply(merged_peak_idx, function(x){
-        peaks_table_sub<- peaks_table[x,]
-        row_idx <- which.max(peaks_table_sub[,col_idx])[1]
-        return(peaks_table_sub[row_idx,])
-      })
-      merged_peak1 <- do.call(rbind, merged_peak_list)
-      merged_peak1$sample <- i
-      rownames(merged_peak1) <- NULL
-      peaks_list[[i]] <- merged_peak1
-      message(" Done! ", appendLF = T)
-      
-  }
-  ov_qs_save(peaks_list, file = paste0(sub(".mzML|.mzXML|.cdf|.CDF|.mzData", "", basename(spec_files[i])), "_peakTable.qs"))
-
-}
-
-
-
-#' FormatInfusionFeatureTable
-#'
-#' @param mSet mSet Object containing detected infusion features.
-#' @param minFraction Numeric in between 0 and 1, minimum fraction for feature grouping.
-#' @param minSamples Integer, minimum number of samples required.
-#'
-#' @return mSet Object
-#' @export
-#'
-#' @examples todo
-FormatInfusionFeatureTable <- function(mSet, minFraction = 0.1,  minSamples = 0){
-  
-  
-}
-
-infusionDectectCWT <- function(int, mz, snthresh = 3, scales = c(1, seq(2, 30, 2))){
-  require("MassSpecWavelet")
-  ## MassSpecWavelet Calls
-  peakInfo <- peakDetectionCWT(int, SNR.Th = snthresh, scales = scales)
-  if(length(peakInfo[["majorPeakInfo"]][["peakIndex"]]) == 0){
-    df <- matrix(NA, ncol = 11)
-    colnames(df) <- c( "mz", "mzmin", "mzmax", "rt", "rtmin", "rtmax", "into", "maxo", "sn", "intf", "maxf")
-    return(df)
-  }
-  majorPeakInfo <- peakInfo$majorPeakInfo
-  
-
-  betterPeakInfo <- tuneInPeakInfo(int,
-                                   majorPeakInfo)
-  peakIndex <- betterPeakInfo$peakIndex
-  nPeaks <- length(peakIndex)
-  
-  ## sum and max of raw values, sum and max of filter-response
-  rints <- numeric(nPeaks)
-  fints <- NA
-  maxRints <- numeric(nPeaks)
-  maxFints <- NA
-  
-  for (a in 1:nPeaks) {
-    rints[a] <- sumIntos(int, peakIndex[a],
-                         betterPeakInfo$peakScale[a])
-    maxRints[a] <- maxIntos(int, peakIndex[a],
-                            betterPeakInfo$peakScale[a])
-  }
-  ## filter-response is not summed here, the maxF-value is the one
-  ## which was "xcmsRaw$into" earlier
-  
-  ## Assemble result
-  basenames <- c("mz","mzmin","mzmax","rt","rtmin","rtmax",
-                 "into","maxo","sn","intf","maxf")
-  
-  peaklist <- matrix(-1, nrow = nPeaks, ncol = length(basenames))
-  colnames(peaklist) <- c(basenames)
-  
-  peaklist[,"mz"] <- mz[peakIndex]
-  peaklist[,"mzmin"] <- mz[(peakIndex - betterPeakInfo$peakScale)]
-  peaklist[,"mzmax"] <- mz[(peakIndex + betterPeakInfo$peakScale)]
-  
-  ## peaklist[,"rt"]    <- rep(-1, length(peakIndex))
-  ## peaklist[,"rtmin"] <- rep(-1, length(peakIndex))
-  ## peaklist[,"rtmax"] <- rep(-1, length(peakIndex))
-  
-  peaklist[,"into"] <- rints ## sum of raw-intensities
-  peaklist[,"maxo"] <- maxRints
-  peaklist[,"intf"] <- rep(NA, nPeaks)
-  peaklist[,"maxf"] <- betterPeakInfo$peakValue
-  
-  peaklist[,"sn"]   <- betterPeakInfo$peakSNR
-  
-  return(peaklist)
-}
-
-infusionDectectKDE <- function(ints, mzs, snthresh = 3, noise = 100, ppm = 10, mzdiff = 0.001){
-  
-  # there are two case 
-  # 1). The ions are already well controided, minimum mz_diff > ppm
-  # 2). The ions are not well-controided, we need to identify mzs from same ion from others
-  
-  ion_idx <- ints>noise
-
-  ints_filtered <- ints[ion_idx];
-  mzs_filtered <- mzs[ion_idx]
-  
-  mz_max_num <- length(mzs)
-  sn_values <- vapply(1:length(mzs_filtered), function(x){
-    
-    idx_mz <- which(mzs_filtered[x] == mzs)
-    snr = 1
-    if(idx_mz == 1){
-      if(ints[2]>noise){
-        snr <- ints[1]/ints[2]
-      } else {
-        snr <- ints[1]/noise
-      }
-    } else if(idx_mz == mz_max_num) {
-      if(ints[mz_max_num-1]>noise){
-        snr <- ints[mz_max_num]/ints[mz_max_num-1]
-      } else {
-        snr <- ints[mz_max_num]/noise
-      }
-    } else {
-      if(mean(ints[idx_mz-1], ints[idx_mz+1])>noise){
-        snr <- ints[idx_mz]/mean(ints[idx_mz-1], ints[idx_mz+1])
-      } else {
-        snr <- ints[idx_mz]/noise
-      }
-    }
-    return(snr)
-  }, double(length = 1L))
-  
-  # ion_idx2 <- sn_values>snthresh
-  # 
-  # ints_filtered <- ints_filtered[ion_idx2];
-  # mzs_filtered <- mzs_filtered[ion_idx2]
-  # sn_values <- sn_values[ion_idx2]
-  
-  
-  mz_diff <- diff(mzs_filtered)
-  if(length(mz_diff)==0){
-    min_mz_diff <- 10
-  } else {
-    min_mz_diff <- min(mz_diff, na.rm = T)
-  }
-  
-  
-  # 1er case
-  {
-    if(min_mz_diff>mzdiff){
-      
-      res_table <- data.frame(mz= mzs_filtered, 
-                              mzmin = mzs_filtered,
-                              mzmax = mzs_filtered, 
-                              rt = -1,
-                              rtmin = -1,
-                              rtmax = -1, 
-                              into = ints_filtered,
-                              maxo = ints_filtered,
-                              sn = sn_values,
-                              intf = NA, 
-                              maxf = ints_filtered)
-      
-    }
-  }
-
-  # 2me case
-  {
-    if(min_mz_diff<=mzdiff){
-      
-      mz_diff_sorted <- sort(mz_diff)
-      # Kernel density estimate
-      dens <- density(mz_diff_sorted, bw = 500*ppm*1e-6)
-      #plot(dens)
-      dense_log_vals <- log(dens[["y"]])
-      idx_cutoff0 <- which(dense_log_vals<0)[1]
-      
-      if(length(idx_cutoff0)!=0){
-        idx_cutoff <- idx_cutoff0-1
-        dens$x <- dens$x[1:idx_cutoff]
-        dens$y <- log(dens$y[1:idx_cutoff])
-
-      } else{
-        # to do later
-        stop("todo 1")
-      }
-      
-      leng_num <- length(dens$x)
-      if(leng_num > 15){
-        pos_cutoff <- ceiling(leng_num*33/100) # last 1/3 
-        
-        # fit a linear model
-        lineardata <- data.frame(
-          x = dens$x[(leng_num-pos_cutoff):leng_num],
-          y = dens$y[(leng_num-pos_cutoff):leng_num]
-        )
-        
-        model <- lm(lineardata$y ~ lineardata$x)
-        
-        # View model summary
-        coef_res <- coef(model)
-        coef_val <- unname(coef_res[2])
-        
-        y_smooth <- predict(loess(dens$y ~ dens$x, span=0.5))
-        dy <- diff(y_smooth) / diff(dens$x)
-        
-        coef_val_thresh <- coef_val*1.5
-        
-        dy_res <- dy < coef_val_thresh
-        groups_mtx <- suppressWarnings(matrix(dy_res, ncol = 3, byrow = TRUE))
-        idx_bool <- apply(groups_mtx, 1, function(x){
-          length(which(x))>1
-        })
-        idx<- (which(!idx_bool)[1]-1)*3
-        mz_diff_val <- mz_diff_sorted[idx]
-        
-        idx_new_peaks <- c(1, which(mz_diff>=mz_diff_val)+1)
-        
-        res_df_list <- lapply(1:length(idx_new_peaks), function(x){
-          if(x == length(idx_new_peaks)) {
-            # the last ion
-            mzs_this_peak <- mzs_filtered[idx_new_peaks[x]]
-            ints_this_peak <- ints_filtered[idx_new_peaks[x]]
-            
-            sn_ratio <- sn_values[idx_new_peaks[x]]
-            res_df1 <- data.frame(mz = mzs_this_peak, mzmin = mzs_this_peak, mzmax = mzs_this_peak, 
-                                  into = ints_this_peak, maxo = ints_this_peak, sn = sn_ratio)
-          } else if((idx_new_peaks[x+1] - idx_new_peaks[x])>1){
-            # multiple ion
-            all_mzs_this_peak <- mzs_filtered[c(idx_new_peaks[x]:(idx_new_peaks[x+1]-1))]
-            all_ints_this_peak <- ints_filtered[c(idx_new_peaks[x]:(idx_new_peaks[x+1]-1))]
-            
-            mz <- mean(all_mzs_this_peak)
-            mzmin <- min(all_mzs_this_peak)
-            mzmax <- max(all_mzs_this_peak)
-            into <- sum(all_ints_this_peak)
-            maxo <- max(all_ints_this_peak)
-            sn_ratio <- mean(sn_values[c(idx_new_peaks[x]:(idx_new_peaks[x+1]-1))])
-            res_df1 <- data.frame(mz = mz, mzmin = mzmin, mzmax = mzmax, into = into, maxo = maxo, sn = sn_ratio)
-          } else {
-            # single ion
-            mzs_this_peak <- mzs_filtered[idx_new_peaks[x]]
-            ints_this_peak <- ints_filtered[idx_new_peaks[x]]
-            
-            sn_ratio <- sn_values[idx_new_peaks[x]]
-            res_df1 <- data.frame(mz = mzs_this_peak, mzmin = mzs_this_peak, mzmax = mzs_this_peak, 
-                                  into = ints_this_peak, maxo = ints_this_peak, sn = sn_ratio)
-          }
-          return(res_df1)
-        })
-        
-        res_df_table <- do.call(rbind, res_df_list)
-        
-        
-        res_table <- data.frame(mz= res_df_table$mz, 
-                                mzmin = res_df_table$mzmin,
-                                mzmax = res_df_table$mzmax, 
-                                rt = -1,
-                                rtmin = -1,
-                                rtmax = -1, 
-                                into = res_df_table$into,
-                                maxo = res_df_table$maxo,
-                                sn = res_df_table$sn,
-                                intf = NA, 
-                                maxf = res_df_table$into)
-      } else {
-        res_table <- data.frame(mz= mzs_filtered, 
-                                mzmin = mzs_filtered,
-                                mzmax = mzs_filtered, 
-                                rt = -1,
-                                rtmin = -1,
-                                rtmax = -1, 
-                                into = ints_filtered,
-                                maxo = ints_filtered,
-                                sn = sn_values,
-                                intf = NA, 
-                                maxf = ints_filtered)
-      }
-
-      
-      # plot(dens$x, y_smooth)
-      # coef_val_all <- vapply(2:(leng_num-pos_cutoff), function(x){
-      #   lmdata <- data.frame(
-      #     x = dens$x[1:x],
-      #     y = dens$y[1:x]
-      #   )
-      #   
-      #   modelx <- lm(lmdata$y ~ lmdata$x)
-      #   coef_valz <- unname(abs(coef(modelx)[2]))
-      #   coef_valz
-      # }, FUN.VALUE = double(1L))
-      # 
-      # plot(dens)
-      # abline(model, col="red", lwd=2)
-      
-      
-    }
-    
-  }
-
-  return(res_table)
-  
-}
-
-sumIntos <- function(into, inpos, scale){
-  scale = floor(scale)
-  sum(into[(inpos-scale):(inpos+scale)])
-}
-maxIntos <- function(into, inpos, scale){
-  scale = floor(scale)
-  max(into[(inpos-scale):(inpos+scale)])
-}
-
-do_groupPeaks_mzClustx <- function (peaks, sampleGroups, ppm = 20, absMz = 0, minFraction = 0.5, 
-          minSamples = 1) 
-{
-  if (missing(sampleGroups)) 
-    stop("Parameter 'sampleGroups' is missing! This should be a vector of ", 
-         "length equal to the number of samples specifying the group ", 
-         "assignment of the samples.")
-  if (missing(peaks)) 
-    stop("Parameter 'peaks' is missing!")
-  if (!(is.matrix(peaks) | is.data.frame(peaks))) 
-    stop("Peaks has to be a 'matrix' or a 'data.frame'!")
-  .reqCols <- c("mz", "sample")
-  if (!all(.reqCols %in% colnames(peaks))) 
-    stop("Required columns ", paste0("'", .reqCols[!.reqCols %in% 
-                                                     colnames(peaks)], "'", collapse = ", "), " not found in 'peaks' parameter")
-  if (!is.factor(sampleGroups)) 
-    sampleGroups <- factor(sampleGroups, levels = unique(sampleGroups))
-  sampleGroupNames <- levels(sampleGroups)
-  sampleGroupTable <- table(sampleGroups)
-  nSampleGroups <- length(sampleGroupTable)
-  if (max(peaks[, "sample"]) > length(sampleGroups)) 
-    stop("Sample indices in 'peaks' are larger than there are sample", 
-         " groups specified with 'sampleGroups'!")
-  peaks <- .fix_mz_clust_peaks(peaks)
-  grps <- mzClustGeneric(peaks[, .reqCols, drop = FALSE], 
-                         sampclass = sampleGroups, mzppm = ppm, mzabs = absMz, 
-                         minsamp = minSamples, minfrac = minFraction)
-  grpmat <- grps$mat
-  if (is.null(nrow(grpmat))) {
-    matColNames <- names(grpmat)
-    grpmat <- matrix(grpmat, ncol = length(grpmat), byrow = FALSE)
-    colnames(grpmat) <- matColNames
-  }
-  rts <- rep(-1, nrow(grpmat))
-  cns <- colnames(grpmat)
-  grpmat <- cbind(grpmat[, 1:3, drop = FALSE], rts, rts, rts, 
-                  grpmat[, 4:ncol(grpmat), drop = FALSE])
-  colnames(grpmat) <- c(cns[1:3], c("rtmed", "rtmin", "rtmax"), 
-                        cns[4:length(cns)])
-  return(list(featureDefinitions = grpmat, peakIndex = grps$idx))
-}
-
-.fix_mz_clust_peaks <- function (x) 
-{
-  nas <- is.na(x[, "mz"])
-  if (any(nas)) {
-    if (all(c("mzmin", "mzmax") %in% colnames(x)) && !any(is.na(x[nas, 
-                                                                  c("mzmin", "mzmax")]))) {
-      warning("Got ", sum(nas), " peaks with missing values in column ", 
-              "'mz'. Replaced them with the mean of values in columns ", 
-              "'mzmin' and 'mzmax' values.")
-      x[nas, "mz"] <- rowMeans(x[nas, c("mzmin", "mzmax")])
-    }
-    else {
-      stop("Got ", sum(nas), " peaks with missing values in column 'mz'.")
-    }
-  }
-  x
-}
-
-mzClustGeneric <- function (p, sampclass = NULL, mzppm = 20, mzabs = 0, minsamp = 1, 
-          minfrac = 0.5) 
-{
-  makeBin <- function(pos) {
-    if (pos > numpeaks) 
-      return(list(pos = pos, bin = c(-1)))
-    bin <- pord[pos]
-    pos <- pos + 1
-    basepeak <- p[bin[1], 1]
-    error_range <- c(basepeak, basepeak * error_window + 
-                       basepeak + 2 * mzabs)
-    while (pos < numpeaks && p[pord[pos], 1] <= error_range[2]) {
-      bin <- c(bin, pord[pos])
-      pos <- pos + 1
-    }
-    if (pos%%(numpeaks%/%100 + 1) == 0) {
-      # cat(format(((pos - 1)/numpeaks * 100), digits = 1, 
-      #            nsmall = 2), " ")
-      flush.console()
-    }
-    lst <- list(pos = pos, bin = bin)
-    lst
-  }
-  meanDeviationOverLimit <- function(bin) {
-    bin_mz <- p[bin, 1]
-    m <- mean(bin_mz)
-    error_range <- c(m - ppm_error * m - mzabs, ppm_error * 
-                       m + m + mzabs)
-    if (length(bin_mz[(bin_mz > error_range[2]) | (bin_mz < 
-                                                   error_range[1])]) > 0) {
-      return(TRUE)
-    }
-    else {
-      FALSE
-    }
-  }
-  bin2output <- function(bin) {
-    gcount <- integer(length(classnum))
-    if (length(gcount) != 0) {
-      for (i in seq(along = bin)) {
-        class_idx <- sampclass[p[bin[i], 2]]
-        gcount[class_idx] <- gcount[class_idx] + 1
-      }
-    }
-    if (length(bin) < minsamp || (!any(gcount >= classnum * 
-                                       minfrac) && length(gcount) > 0)) 
-      return(list())
-    groupvec <- c(rep(NA, 4 + length(gcount)))
-    groupvec[1] <- mean(p[bin, 1])
-    groupvec[2:3] <- range(p[bin, 1])
-    groupvec[4] <- length(bin)
-    sorted <- order(p[bin, 1])
-    grp_members <- bin[sorted]
-    groupvec[4 + seq(along = gcount)] <- gcount
-    lst <- list(stat = groupvec, members = grp_members)
-    lst
-  }
-  ppm_error <- mzppm/1e+06
-  error_window <- 2 * ppm_error
-  if (is.null(sampclass)) {
-    classnum <- integer(0)
-    classnames <- seq(along = classnum)
-  }
-  else {
-    classnames <- levels(sampclass)
-    sampclass <- as.vector(unclass(sampclass))
-    classnum <- integer(max(sampclass))
-  }
-  for (i in seq(along = classnum)) classnum[i] <- sum(sampclass == 
-                                                        i)
-  numpeaks <- nrow(p)
-  groupmat <- matrix(nrow = 512, ncol = 4 + length(classnum))
-  groupindex <- vector("list", 512)
-  pord <- order(p[, 1])
-  pos <- c(1)
-  binNumber <- 1
-  newbin <- makeBin(pos)
-  binA <- newbin$bin
-  pos <- newbin$pos
-  while (1) {
-    if (binNumber + 4 > nrow(groupmat)) {
-      groupmat <- rbind(groupmat, matrix(nrow = nrow(groupmat), 
-                                         ncol = ncol(groupmat)))
-      groupindex <- c(groupindex, vector("list", length(groupindex)))
-    }
-    newbin <- makeBin(pos)
-    binB <- newbin$bin
-    pos <- newbin$pos
-    if (binB[1] < 0) {
-      out <- bin2output(binA)
-      if (length(out) != 0) {
-        groupmat[binNumber, ] <- out$stat
-        groupindex[[binNumber]] <- out$members
-        binNumber <- binNumber + 1
-      }
-      break
-    }
-    max_binA <- max(p[binA, 1])
-    min_binB <- min(p[binB, 1])
-    binclust <- 0
-    if (max_binA + max_binA * error_window + 2 * mzabs >= 
-        min_binB && min_binB - min_binB * error_window - 
-        2 * mzabs <= max_binA) {
-      binC <- c(binA, binB)
-      binclust <- 1
-    }
-    else {
-      if (meanDeviationOverLimit(binA)) {
-        binC <- binA
-        binclust <- 2
-      }
-    }
-    if (binclust != 0) {
-      groups <- mzClust_hclust_cpp(p[binC, 1], ppm_error, 
-                               mzabs)
-      last_group <- groups[which.max(p[binC, 1])]
-      binA <- binC[which(groups == last_group)]
-      if (max(groups) > 1) {
-        for (c in 1:max(groups)) {
-          if (c == last_group) {
-            next
-          }
-          tmp_grp <- which(groups == c)
-          tmp_c <- binC[tmp_grp]
-          out <- bin2output(tmp_c)
-          if (length(out) != 0) {
-            groupmat[binNumber, ] <- out$stat
-            groupindex[[binNumber]] <- out$members
-            binNumber <- binNumber + 1
-          }
+        if (!is.null(bandwidth)) {
+            .infusion_number(bandwidth, "bandwidth")
+            if (!bandwidth || bandwidth > ppm) stop("Expected 0 < bandwidth <= ppm.")
         }
-      }
+        .infusion_number(minScanFraction, "minScanFraction")
+        .infusion_number(valleyRatio, "valleyRatio")
+        if (max(minScanFraction, valleyRatio) > 1) stop("Fractions cannot exceed one.")
+        if (length(noise) != 1L || !is.na(noise)) .infusion_number(noise, "noise")
+        config <- list(mode = mode, minScans = minScans, fraction = minScanFraction,
+                       bandwidth = bandwidth, valley = valleyRatio, noise = noise,
+                       sn = snthresh, ppm = ppm)
+        jobs <- lapply(seq_along(scans), function(i) {
+            list(scans = scans[[i]], windows = windows[[i]],
+                 rt = mSet@MSnData$scanrts_ms1[[i]], sample = i)
+        })
+        workers <- min(ncores, length(jobs))
+        if (workers == 1L) return(lapply(jobs, .infusion_kde, config))
+        cl <- parallel::makeCluster(workers)
+        on.exit(parallel::stopCluster(cl))
+        parallel::clusterExport(cl, c(".infusion_kde", ".infusion_pool", ".infusion_tolerance",
+                                      ".infusion_modes", ".infusion_empty"),
+                                envir = environment())
+        return(parallel::parLapply(cl, jobs, .infusion_kde, config))
     }
-    if (binclust != 1) {
-      out <- bin2output(binA)
-      if (length(out) != 0) {
-        groupmat[binNumber, ] <- out$stat
-        groupindex[[binNumber]] <- out$members
-        binNumber <- binNumber + 1
-      }
-      binA <- binB
+    if (length(noise) == 1L && is.na(noise)) noise <- 0
+    .infusion_number(noise, "noise")
+    if (!requireNamespace("MassSpecWavelet", quietly = TRUE))
+        stop("Install MassSpecWavelet for CWT peak detection.")
+    if (!is.numeric(scales) || !length(scales) || any(!is.finite(scales)) ||
+        any(scales < 1 | scales != floor(scales)))
+        stop("Provide positive integer CWT scales.")
+    scales <- sort(unique(scales))
+
+    workers <- min(ncores, max(lengths(scans)))
+    if (workers > 1L) {
+        cl <- parallel::makeCluster(workers)
+        on.exit(parallel::stopCluster(cl))
+        parallel::clusterExport(cl, c(".infusion_scan", ".infusion_cwt",
+                                      ".infusion_empty"), envir = environment())
     }
-  }
-  colnames(groupmat) <- c("mzmed", "mzmin", "mzmax", "npeaks", 
-                          classnames)
-  binNumber <- binNumber - 1
-  groupmat <- groupmat[seq(length = binNumber), ]
-  groupindex <- groupindex[seq(length = binNumber)]
-  # cat("\n")
-  flush.console()
-  return(list(mat = groupmat, idx = groupindex))
+    lapply(seq_along(scans), function(i) {
+        args <- list(method = method, noise = noise, snthresh = snthresh,
+                     ppm = ppm, scales = scales)
+        parts <- if (workers > 1L)
+            parallel::parLapply(cl, scans[[i]], .infusion_scan, args)
+        else lapply(scans[[i]], .infusion_scan, args)
+        # Keep the full profile for the wavelet transform, then assign apices.
+        w <- windows[[i]]$effective
+        if (!is.null(w) && (windows[[i]]$split || windows[[i]]$explicit)) {
+            for (j in seq_along(parts)) {
+                x <- parts[[j]]
+                parts[[j]] <- x[x$mz >= w[j, 1L] & x$mz <= w[j, 2L], , drop = FALSE]
+            }
+        }
+        peaks <- do.call(rbind, parts)
+        bins <- .infusion_bins(peaks$mz, ppm)
+        best <- vapply(bins, function(idx) idx[which.max(peaks$sn[idx])], integer(1))
+        peaks <- peaks[best, , drop = FALSE]
+        peaks$sample <- rep.int(i, nrow(peaks))
+        rownames(peaks) <- NULL
+        peaks
+    })
 }
 
-mzClust_hclust_cpp <- function(x, eppm, eabs)
-{
-  N <- length(x)
-  d <- dist(x)
-  g <- R_mzClust_hclust_rcpp(
-    x = as.double(x),
-    num = N,
-    d = as.double(d),
-    eppm = as.double(eppm),
-    eabs = as.double(eabs))
-  return(g)
+.infusion_empty <- function() {
+    cols <- c("mz", "mzmin", "mzmax", "rt", "rtmin", "rtmax",
+              "into", "maxo", "sn", "intf", "maxf")
+    as.data.frame(matrix(numeric(), 0L, length(cols), dimnames = list(NULL, cols)))
 }
 
-# Rcpp::sourceCpp("src/mzClust.cpp")
+.infusion_scan <- function(scan, args) {
+    if (!length(scan)) return(.infusion_empty())
+    if (is.data.frame(scan)) scan <- as.matrix(scan)
+    if (!is.matrix(scan) || !is.numeric(scan) || ncol(scan) < 2L)
+        stop("Each scan must have numeric m/z and intensity columns.")
+    mz <- scan[, 1L]
+    y <- scan[, 2L]
+    valid <- which(is.finite(mz) & mz > 0 & is.finite(y))
+    idx <- valid[order(mz[valid])]
+    mz <- mz[idx]
+    y <- pmax(0, y[idx])
+    if (!any(y > args$noise)) return(.infusion_empty())
+    peaks <- .infusion_cwt(mz, y, args)
+    peaks[which(peaks$sn >= args$snthresh & peaks$maxo > args$noise), , drop = FALSE]
+}
+
+.infusion_cwt <- function(mz, y, args) {
+    if (length(y) < 3L || diff(range(y)) == 0) return(.infusion_empty())
+    # Pad short profiles so the wavelet transform has enough support.
+    pad <- max(0, ceiling((max(64, 4 * max(args$scales)) - length(y)) / 2))
+    signal <- c(numeric(pad), y, numeric(pad))
+    info <- MassSpecWavelet::peakDetectionCWT(signal, scales = args$scales,
+                                               SNR.Th = args$snthresh)$majorPeakInfo
+    # peakIndex contains selected ridges, while scale and SNR cover all ridges.
+    pos <- info$peakIndex - pad
+    pos <- pos[which(pos >= 1L & pos <= length(y))]
+    if (!length(pos)) return(.infusion_empty())
+    ridge <- names(pos)
+    width <- floor(info$peakScale[ridge])
+    left <- pmax(1L, pos - width)
+    right <- pmin(length(y), pos + width)
+    windows <- Map(seq.int, left, right)
+    data.frame(mz = mz[pos], mzmin = mz[left], mzmax = mz[right],
+               rt = -1, rtmin = -1, rtmax = -1,
+               into = vapply(windows, function(i) sum(y[i]), numeric(1)),
+               maxo = vapply(windows, function(i) max(y[i]), numeric(1)),
+               sn = info$peakSNR[ridge], intf = NA_real_, maxf = info$peakValue[ridge],
+               row.names = NULL)
+}
+
+# Log-mass differences times 1e6 approximate relative errors in ppm.
+.infusion_pool <- function(scans, noise, limits = NULL) {
+    floor <- numeric(length(scans))
+    observations <- lapply(seq_along(scans), function(i) {
+        s <- scans[[i]]
+        if (!length(s)) s <- matrix(numeric(), 0L, 2L)
+        if (is.data.frame(s)) s <- as.matrix(s)
+        if (!is.matrix(s) || !is.numeric(s) || ncol(s) < 2L)
+            stop("Each centroid scan must have numeric m/z and intensity columns.")
+        x <- s[, 1L]
+        y <- s[, 2L]
+        valid <- is.finite(x) & x > 0 & is.finite(y) & y > 0
+        if (!is.null(limits)) valid <- valid & x >= limits[i, 1L] & x <= limits[i, 2L]
+        x <- x[valid]
+        y <- y[valid]
+        # Exact duplicate records cannot supply independent scan evidence.
+        # Keep the strongest record at an identical mass, never their sum.
+        if (anyDuplicated(x)) {
+            ord <- order(y, decreasing = TRUE)
+            unique_mz <- ord[!duplicated(x[ord])]
+            x <- x[unique_mz]
+            y <- y[unique_mz]
+        }
+        level <- noise
+        if (is.na(level)) {
+            level <- 100
+            if (length(y) > 1L) {
+                q <- stats::quantile(y, c(0.1, 0.5), names = FALSE)
+                # Shrink a poorly sampled or flat lower tail towards the
+                # sparse-scan default. No abrupt switch at 20 observations.
+                contrast <- min(1, (q[2] - q[1]) / q[1])
+                weight <- min(1, (length(y) - 1) * contrast / 100)
+                if (weight == 1) {
+                    level <- q[1]
+                } else if (weight > 0) {
+                    level <- exp((1 - weight) * log(level) + weight * log(q[1]))
+                }
+            }
+        }
+        floor[i] <<- level
+        take <- which(y > level)
+        cbind(mz = x[take], y = y[take], scan = rep.int(i, length(take)))
+    })
+    p <- do.call(rbind, observations)
+    p <- p[order(p[, "mz"]), , drop = FALSE]
+    list(mz = p[, "mz"], y = p[, "y"], scan = p[, "scan"], floor = floor,
+         mass = log(p[, "mz"]) * 1e6)
+}
+
+.infusion_tolerance <- function(p, ppm) {
+    # Fit both the background and the excess to *cross-scan* gaps in
+    # shared acquisition ranges. Single-window ions provide no calibration.
+    right <- which(diff(p$scan) != 0) + 1L
+    if (!is.null(p$windows) && length(right)) {
+        w <- p$windows
+        left <- right - 1L
+        common <- p$mz[left] >= w[p$scan[right], 1L] &
+                  p$mz[right] <= w[p$scan[left], 2L]
+        right <- right[common]
+    }
+    gaps <- p$mass[right] - p$mass[right - 1L]
+    tail <- gaps[gaps > ppm] - ppm
+    near <- gaps[gaps <= ppm]
+    result <- list(cutoff = ppm, adaptive = FALSE, rate = NA_real_,
+                   near_pairs = length(near), background_pairs = length(tail),
+                   error_ppm = NA_real_, fallback = "insufficient shared coverage")
+    if (length(tail) < 30L || length(near) < 30L) return(result)
+
+    # Exponential background spacing is memoryless above the ppm limit.
+    # Extrapolate its tail and test for excess counts near zero.
+    rate <- log(2) / stats::median(tail)
+    edges <- seq(0, ppm, length.out = 21L)
+    expected <- length(tail) * -diff(exp(rate * (ppm - edges)))
+    observed <- tabulate(pmin(20L, 1L + floor(near * 20 / ppm)), 20L)
+    result$rate <- rate
+    result$edges <- edges
+    result$observed <- observed
+    result$expected <- expected
+    result$fallback <- "no clear near-zero excess"
+    if (any(!is.finite(expected))) return(result)
+    excess <- observed > pmax(1.5 * expected, expected + 2 * sqrt(expected))
+    if (!any(excess[1:3])) return(result)
+    last <- which(excess)[1L]
+    while (last < 20L && any(excess[(last + 1L):min(last + 2L, 20L)]))
+        last <- last + 1L
+
+    # Robust typical mass error from the absolute difference of two
+    # observations. The normal-reference scale is a bandwidth heuristic,
+    # not a requirement on the shape of either the ion or elution trace.
+    matched <- near[near <= edges[last + 1L]]
+    if (length(matched) < 10L) return(result)
+    result$cutoff <- edges[last + 1L]
+    result$error_ppm <- stats::median(matched) / (sqrt(2) * stats::qnorm(0.75))
+    result$adaptive <- TRUE
+    result$fallback <- NA_character_
+    result
+}
+
+# Only mass is smoothed. The Gaussian kernel imposes no chromatographic shape.
+.infusion_modes <- function(mass, intensity, bw, ratio) {
+    x <- mass - mass[1L]
+    # Gaussian components contained within two bandwidths are unimodal.
+    if (ratio == 0 || max(x) <= 2 * bw) return(numeric())
+    # A coarse grid can move a valley past a nearby centroid. Include
+    # both three-bandwidth margins when setting the grid resolution.
+    grid <- min(16384, max(1024, ceiling(128 * (max(x) / bw + 6))))
+    d <- stats::density(x, weights = intensity / sum(intensity), bw = bw,
+                        from = -3 * bw, to = max(x) + 3 * bw, n = grid)
+    peaks <- which(diff(sign(diff(d$y))) < 0) + 1L
+    peaks <- peaks[d$y[peaks] > max(d$y) * 1e-8]
+    cuts <- numeric()
+    if (length(peaks) < 2L) return(cuts)
+    for (i in seq_len(length(peaks) - 1L)) {
+        span <- peaks[i]:peaks[i + 1L]
+        low <- span[which.min(d$y[span])]
+        if (d$y[low] <= ratio * min(d$y[peaks[c(i, i + 1L)]]))
+            cuts <- c(cuts, d$x[low] + mass[1L])
+    }
+    cuts
+}
+
+.infusion_kde <- function(job, config) {
+    n <- length(job$scans)
+    rt <- job$rt
+    required <- config$minScans
+    if (is.null(required)) required <- if (config$mode == "DIMS") 1L else 2L
+    if (config$mode == "FIA" && (n < 2L || !is.numeric(rt) || length(rt) != n ||
+               any(!is.finite(rt)) || any(diff(rt) <= 0))) {
+        stop("FIA requires at least two strictly increasing MS1 retention times.")
+    }
+    plan <- job$windows
+    p <- .infusion_pool(job$scans, config$noise, if (plan$explicit) plan$raw)
+    # Both observations inform the mass error, even when just one will
+    # contribute to quantification. Do not recalibrate on cropped scans.
+    p$windows <- plan$raw
+    fit <- .infusion_tolerance(p, config$ppm)
+    w <- plan$effective
+    excluded <- 0L
+    if (plan$split) {
+        keep <- p$mz >= w[p$scan, 1L] & p$mz <= w[p$scan, 2L]
+        excluded <- sum(!keep)
+        for (field in c("mass", "mz", "scan", "y")) p[[field]] <- p[[field]][keep]
+    }
+    p$windows <- if (!is.null(w) && nrow(unique(w)) > 1L) w
+    # The candidate gap, smoothing bandwidth and cross-file tolerance
+    # serve different purposes. Changing the bandwidth must not move a
+    # preliminary boundary or change the uncertainty used to test a split.
+    gap <- min(config$ppm, 2 * fit$cutoff)
+    config$error <- if (fit$adaptive) fit$error_ppm else config$ppm / 6
+    bw <- config$bandwidth
+    if (is.null(bw)) {
+        bw <- if (fit$adaptive) 0.9 * fit$error_ppm else config$ppm / 6
+        bw <- max(config$ppm / 100, min(config$ppm / 4, bw))
+    }
+    result <- infusionCandidates(p, as.numeric(rt), config, required, gap, bw, .infusion_modes)
+    peaks <- as.data.frame(result$peaks)
+    # Retain the historical column order for serialized empty peak tables.
+    support <- if (nrow(peaks)) c("nscans", "available") else c("available", "nscans")
+    names(peaks) <- c(names(.infusion_empty()), support)
+    peaks$sample <- rep.int(job$sample, nrow(peaks))
+    attr(peaks, "qc") <- c(fit, list(mode = config$mode, bandwidth = bw, gap = gap,
+                                    noise = p$floor, minScans = config$minScans,
+                                    overlap_method = plan$method, effective_windows = w,
+                                    excluded_by_window = excluded,
+                                    overlap_config = if (plan$split) config,
+                                    segmented = !is.null(p$windows),
+                                    singletons = sum(peaks$nscans == 1L),
+                                    observations = length(p$mz), evaluated = result$evaluated,
+                                    proposed = result$proposed, splits = result$splits,
+                                    rejected = result$proposed - result$splits,
+                                    centroid_splits = result$centroid_splits,
+                                    span_splits = result$span_splits,
+                                    candidates = result$candidates,
+                                    retained = nrow(peaks)))
+    peaks
+}
+
+# Complete linkage limits the entire mass span. Forbid two peaks from the
+# same file in an aligned feature, even if both lie inside the ppm window.
+.infusion_align <- function(peaks, ppm) {
+    if (!nrow(peaks)) return(list())
+    ord <- order(peaks$mz)
+    x <- log(peaks$mz) * 1e6
+    resolve <- function(idx) {
+        sample <- peaks$sample[idx]
+        if (length(unique(sample)) == 1L) return(as.list(idx))
+        distance <- stats::dist(x[idx])
+        same <- stats::dist(sample) == 0
+        distance[same] <- ppm + 1
+        tree <- stats::hclust(distance, method = "complete")
+        bins <- split(idx, stats::cutree(tree, h = ppm))
+        bins[order(vapply(bins, function(i) mean(peaks$mz[i]), numeric(1)))]
+    }
+    infusionRegions(ord, x, peaks$sample, ppm, resolve)
+}
