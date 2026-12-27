@@ -2,19 +2,16 @@
 % Please edit documentation in R/Spectra_Infusion_function.R
 \name{PerformInfusionImport}
 \alias{PerformInfusionImport}
-\title{PerformInfusionImport}
+\title{Import MS1 scans for direct or flow injection analysis}
 \usage{
 PerformInfusionImport(filesPath = NA)
 }
 \arguments{
-\item{filesPath}{Character vector, paths to mass spectrometry data files.}
+\item{filesPath}{Character vector of MS files with unique basenames.}
 }
 \value{
-mSet Object
+An mSet with MS1 spectra, retention times and file names in MSnData.
 }
 \description{
-PerformInfusionImport
-}
-\examples{
-todo
+Import MS1 scans for direct or flow injection analysis
 }

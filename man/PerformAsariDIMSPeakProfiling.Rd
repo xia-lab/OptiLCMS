@@ -10,7 +10,8 @@ PerformAsariDIMSPeakProfiling(
   ncore = 1L,
   sample_order = "auto",
   intensity_method = "max",
-  scan_windows = "auto"
+  scan_windows = "auto",
+  overlap_method = "midpoint"
 )
 }
 \arguments{
@@ -33,10 +34,17 @@ tail, rounded down. Only scans with retained signal contribute.}
 
 \item{scan_windows}{MS1 acquisition windows. "auto" uses varying scan window
 limits from file metadata. When limits equal observed m/z extrema, only
-clearly separated ranges trigger segmented processing.
+clearly separated ranges or repeated bands with distinct lower and
+upper edges trigger automatic splitting.
 "full" disables window handling. Alternatively supply a two-column numeric
 matrix of inclusive lower and upper m/z limits in MS1 acquisition order.
 The rows repeat from the start of each file.}
+
+\item{overlap_method}{How to assign overlapping m/z ranges. "midpoint" (default)
+splits the overlap equally. "lower" or "upper" assigns the entire overlap
+to the lower or higher m/z window. A number from 0 to 1 specifies the
+fraction assigned to the lower window. "combine" keeps both observations
+for intensity_method, preserving the previous behavior.}
 }
 \value{
 An mSet with peakfilling$asari$features and peakfilling$asari$area.
@@ -56,7 +64,16 @@ merge_complementary_rows (TRUE). Use repeated centroided MS1 scans.
 For segmented acquisitions, detections need not be consecutive. The default
 minimum is six or the number of MS1 scans covering that mass, whichever is
 smaller. An explicit min_timepoints (at least one) is enforced as supplied.
-Overlapping windows contribute separate observations to the same track.
+Windows are ordered by m/z within each file before filtering. For windows
+100-205 and 200-300, the default keeps m/z below 202.5 from the first
+window and m/z at or above 202.5 from the second. Only the assigned side
+contributes to scan coverage. There is no fallback to the other side if
+the assigned signal is absent or below threshold. Repeated scans of a
+window remain eligible. When only observed extrema are available, ranges
+sharing at least 80 percent of the wider range are treated as repeats.
+For nested ranges the function warns and combines windows for that file.
+Use explicit scan_windows for consistent boundaries across files.
+Inspect mSet@params$asari$effective_windows for the limits used per scan.
 Only detections passing the intensity filters enter the summary.
 No chromatographic peak detection or retention time alignment is performed.
 }

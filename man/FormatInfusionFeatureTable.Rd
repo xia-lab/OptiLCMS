@@ -2,23 +2,20 @@
 % Please edit documentation in R/Spectra_Infusion_function.R
 \name{FormatInfusionFeatureTable}
 \alias{FormatInfusionFeatureTable}
-\title{FormatInfusionFeatureTable}
+\title{Filter aligned infusion features by sample coverage}
 \usage{
 FormatInfusionFeatureTable(mSet, minFraction = 0.1, minSamples = 0)
 }
 \arguments{
-\item{mSet}{mSet Object containing detected infusion features.}
+\item{mSet}{An mSet with detected infusion features.}
 
-\item{minFraction}{Numeric in between 0 and 1, minimum fraction for feature grouping.}
+\item{minFraction}{Minimum fraction of samples in at least one group.}
 
-\item{minSamples}{Integer, minimum number of samples required.}
+\item{minSamples}{Minimum total number of samples with a detected peak.}
 }
 \value{
-mSet Object
+An mSet with the filtered MSnData$peak_matrix.
 }
 \description{
-FormatInfusionFeatureTable
-}
-\examples{
-todo
+Filter aligned infusion features by sample coverage
 }
