@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <iomanip>
+#include <memory>
 #include <sstream>
 
 // Lipid-specific helpers are implemented in sqlite_lipid_utilities.cpp
@@ -53,9 +54,12 @@ int SqliteDriver::setEntireDatabase (int ion_mode){
 };
 
 int SqliteDriver::create_connection(String database_Path){
-  if (sqlite3_open (database_Path.get_cstring(), &db) != SQLITE_OK) {
-    fprintf(stderr, "Error opening database.\n");
-    return 0;
+  // Library lookups must never create an empty database at a missing path.
+  if (sqlite3_open_v2(database_Path.get_cstring(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+    const string reason = db ? sqlite3_errmsg(db) : "allocation failed";
+    sqlite3_close(db);
+    db = nullptr;
+    Rcpp::stop("Cannot open SQLite database '%s': %s", database_Path.get_cstring(), reason.c_str());
   }
 
   lipidomics_blob_schema = detect_lipidomics_schema(db);
@@ -641,41 +645,25 @@ int SqliteDriver::extractFMMS2_with_mzRange_entireDB(double min_mz, double max_m
     }
   }
   
-  //cout << "now q is---> " << q << endl;
-  // run the core to get all results with a while loop
-  bool done = false;
-  int res, ID;
-  string ms2peak, FM;
-  double prec_mz, rt_value;
-  sqlite3_prepare(db, q.c_str(), -1, &stmt, NULL);
-  while(!done){
-    res  = sqlite3_step (stmt);
-    // if the result returned
-    if(res == SQLITE_ROW){
-      // data found successfully
-      ID = sqlite3_column_int(stmt, 0);
-      prec_mz = sqlite3_column_double(stmt, 1);
-      FM = (char*) sqlite3_column_text(stmt, 2);
-      rt_value = sqlite3_column_double(stmt, 3);
-      ms2peak = (char*) sqlite3_column_text(stmt, 4);
-      
-      res_ID.push_back(ID);
-      res_rts.push_back(rt_value);
-      res_precMZ.push_back(prec_mz);
-      res_FM.push_back(FM);
-      res_MS2Peaks.push_back(ms2peak);
-    } else if(res == SQLITE_DONE) {
-      // all searching finished
-      done = true;
-      break;
-    } else {
-      // something else
-      cout << "Now something wierd happening [xx0346opas] --> " << res << endl;
-      return 0;
-    }
+  sqlite3_stmt* query = nullptr;
+  int rc = sqlite3_prepare_v2(db, q.c_str(), -1, &query, nullptr);
+  std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> statement(query, sqlite3_finalize);
+  if (rc != SQLITE_OK)
+    Rcpp::stop("SQLite query failed for '%s': %s", database.c_str(), sqlite3_errmsg(db));
+  while ((rc = sqlite3_step(query)) == SQLITE_ROW) {
+    const auto* formula = sqlite3_column_text(query, 2);
+    const auto* peaks = sqlite3_column_text(query, 4);
+    if (!formula || !peaks)
+      Rcpp::stop("Missing Formula or MS2Peaks in '%s' for ID %d",
+                 database.c_str(), sqlite3_column_int(query, 0));
+    res_ID.push_back(sqlite3_column_int(query, 0));
+    res_precMZ.push_back(sqlite3_column_double(query, 1));
+    res_FM.emplace_back(reinterpret_cast<const char*>(formula));
+    res_rts.push_back(sqlite3_column_double(query, 3));
+    res_MS2Peaks.emplace_back(reinterpret_cast<const char*>(peaks));
   }
-  // finalize the statement (Destructor of the stmt)
-  sqlite3_finalize(stmt);
+  if (rc != SQLITE_DONE)
+    Rcpp::stop("SQLite read failed for '%s': %s", database.c_str(), sqlite3_errmsg(db));
   IDs_vec = res_ID;
   FMs_vec = res_FM;
   MS2Peaks_vec = res_MS2Peaks;
