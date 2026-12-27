@@ -45,8 +45,8 @@ asariDirectoryEntries <- function(directory) {
     .Call(`_OptiLCMS_asariDirectoryEntries`, directory)
 }
 
-asariTracks <- function(spectra, ppm, threshold, height, minimum) {
-    .Call(`_OptiLCMS_asariTracks`, spectra, ppm, threshold, height, minimum)
+asariTracks <- function(spectra, ppm, threshold, height, minimum, windows = NULL, adaptive = FALSE) {
+    .Call(`_OptiLCMS_asariTracks`, spectra, ppm, threshold, height, minimum, windows, adaptive)
 }
 
 asariGrid <- function(samples, params) {

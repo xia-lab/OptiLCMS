@@ -9,7 +9,8 @@ PerformAsariDIMSPeakProfiling(
   Params = NULL,
   ncore = 1L,
   sample_order = "auto",
-  intensity_method = "max"
+  intensity_method = "max",
+  scan_windows = "auto"
 )
 }
 \arguments{
@@ -29,6 +30,13 @@ to override this. Output columns always follow the imported sample order.}
 \item{intensity_method}{One of "max" (Asari default), "mean", "median",
 "trimmed_mean" or "sum". The trimmed mean drops 10 percent from each
 tail, rounded down. Only scans with retained signal contribute.}
+
+\item{scan_windows}{MS1 acquisition windows. "auto" uses varying scan window
+limits from file metadata. When limits equal observed m/z extrema, only
+clearly separated ranges trigger segmented processing.
+"full" disables window handling. Alternatively supply a two-column numeric
+matrix of inclusive lower and upper m/z limits in MS1 acquisition order.
+The rows repeat from the start of each file.}
 }
 \value{
 An mSet with peakfilling$asari$features and peakfilling$asari$area.
@@ -45,6 +53,11 @@ PerformAsariPeakProfiling. Settings are ppm (5, alias mz_tolerance_ppm),
 correction_tolerance_ppm (1), min_timepoints (6), min_intensity_threshold
 (1000), min_peak_height (100000), project_sample_number_small (10) and
 merge_complementary_rows (TRUE). Use repeated centroided MS1 scans.
+For segmented acquisitions, detections need not be consecutive. The default
+minimum is six or the number of MS1 scans covering that mass, whichever is
+smaller. An explicit min_timepoints (at least one) is enforced as supplied.
+Overlapping windows contribute separate observations to the same track.
+Only detections passing the intensity filters enter the summary.
 No chromatographic peak detection or retention time alignment is performed.
 }
 \seealso{

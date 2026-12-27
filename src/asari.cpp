@@ -96,14 +96,28 @@ std::vector<size_t> massCuts(const std::vector<T>& pts,size_t begin,size_t end,d
     return cuts;
 }
 
+// Count windows containing a mass without materializing a scans-by-ions matrix.
+struct ScanCoverage {
+    Vec lower, upper;
+    int required(double mz, int minimum) const {
+        auto opened=std::upper_bound(lower.begin(),lower.end(),mz)-lower.begin();
+        auto closed=std::lower_bound(upper.begin(),upper.end(),mz)-upper.begin();
+        return std::min(minimum, std::max(1,int(opened-closed)));
+    }
+};
+
 void resolveBin(const std::vector<Point>& pts,size_t begin,size_t end,double ppm,
-                int minimum,double height,std::vector<Track>& tracks) {
+                int minimum,double height,std::vector<Track>& tracks,
+                const ScanCoverage& coverage, bool adaptive) {
+    bool segmented=!coverage.lower.empty();
+    int required=minimum;
+    if (segmented && adaptive) minimum=1;
     if (end-begin<size_t(minimum)) return;
     double high=0;
     std::vector<int> scans;
     for (size_t i=begin; i<end; ++i) {
         high=std::max(high,pts[i].y);
-        if (end-begin<size_t(4*minimum)) scans.push_back(pts[i].scan);
+        if (!segmented && end-begin<size_t(4*minimum)) scans.push_back(pts[i].scan);
     }
     if (high<height) return;
     if (!scans.empty()) {
@@ -124,6 +138,10 @@ void resolveBin(const std::vector<Point>& pts,size_t begin,size_t end,double ppm
             v=std::max(v,pts[a].y);
         }
         t.mz=(pts[(i+j)/2].mz+pts[(i+j-1)/2].mz+2*pts[top].mz)/4;
+        if (segmented) {
+            int need=adaptive ? coverage.required(t.mz,required) : required;
+            if (t.values.size()<size_t(need) || pts[top].y<height) continue;
+        }
         tracks.push_back(std::move(t));
     }
 }
@@ -131,13 +149,27 @@ void resolveBin(const std::vector<Point>& pts,size_t begin,size_t end,double ppm
 }
 
 // [[Rcpp::export]]
-List asariTracks(List spectra, double ppm, double threshold, double height, int minimum) {
+List asariTracks(List spectra, double ppm, double threshold, double height, int minimum,
+                 Nullable<NumericMatrix> windows = R_NilValue, bool adaptive = false) {
+    ScanCoverage coverage;
+    NumericMatrix limits;
+    if (windows.isNotNull()) {
+        limits=NumericMatrix(windows);
+        if (limits.nrow()!=spectra.size() || limits.ncol()!=2) stop("Invalid MS1 window dimensions");
+        for (int i=0;i<limits.nrow();++i) {
+            coverage.lower.push_back(limits(i,0));
+            coverage.upper.push_back(limits(i,1));
+        }
+        std::sort(coverage.lower.begin(),coverage.lower.end());
+        std::sort(coverage.upper.begin(),coverage.upper.end());
+    }
     std::vector<Point> points;
     for (int i=0; i<spectra.size(); ++i) {
         SEXP scan = spectra[i];
         auto collect = [&](const double* mz, const double* y, int n) {
             for (int j=0; j<n; ++j)
-                if (double(float(y[j]))>threshold && mz[j]>0 && R_finite(y[j]) && R_finite(mz[j]))
+                if (double(float(y[j]))>threshold && mz[j]>0 && R_finite(y[j]) && R_finite(mz[j]) &&
+                    (coverage.lower.empty() || (mz[j]>=limits(i,0) && mz[j]<=limits(i,1))))
                     points.push_back({mz[j], double(float(y[j])), i});
         };
         if (Rf_isMatrix(scan)) {
@@ -159,7 +191,7 @@ List asariTracks(List spectra, double ppm, double threshold, double height, int 
     for (size_t i=0, j; i<points.size(); i=j) {
         j=i+1;
         while (j<points.size() && floor(points[j].mz*1000)==floor(points[i].mz*1000)) ++j;
-        if (j-i >= size_t(minimum))
+        if (!coverage.lower.empty() || j-i >= size_t(minimum))
             for (size_t k=i; k<j; ++k) points[kept++]=points[k];
     }
     // Consecutive populated millidalton bins form one candidate region.
@@ -170,7 +202,7 @@ List asariTracks(List spectra, double ppm, double threshold, double height, int 
             double key=floor(points[i].mz*1000), gap=key-floor(points[i-1].mz*1000);
             if (gap<=1 || gap<ppm*1e-6*key) continue;
         }
-        resolveBin(points,start,i,ppm,minimum,height,tracks);
+        resolveBin(points,start,i,ppm,minimum,height,tracks,coverage,adaptive);
         start=i;
         if (!(tracks.size()%1024)) checkUserInterrupt();
     }

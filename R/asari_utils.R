@@ -1,4 +1,4 @@
-.asari_params <- function(Params) {
+.asari_params <- function(Params, dims = FALSE) {
     p <- list(mz_tolerance_ppm = 5, correction_tolerance_ppm = 1, min_timepoints = 6, min_intensity_threshold = 1000,
               min_peak_height = 1e5, signal_noise_ratio = 2, gaussian_shape = 0.5,
               min_peak_ratio = 0.001, wlen = 25, rt_align_on = TRUE,
@@ -23,7 +23,7 @@
     }
     for (key in c("min_timepoints", "wlen", "peak_number_rt_calibration")) {
         x <- p[[key]]
-        if (x < 3 || x > 1e7 || x != floor(x)) stop("Invalid scan or landmark count ", key)
+        if (x < (if (dims && key == "min_timepoints") 1 else 3) || x > 1e7 || x != floor(x)) stop("Invalid scan or landmark count ", key)
     }
     if (p$project_sample_number_small != floor(p$project_sample_number_small) ||
         p$project_sample_number_small > .Machine$integer.max) stop("Invalid project_sample_number_small")
@@ -60,13 +60,13 @@
     spectra <- mzR::peaks(handle, job$scans)
     if (is.matrix(spectra)) spectra <- list(spectra)
     asariTracks(spectra, p$mz_tolerance_ppm, p$min_intensity_threshold,
-                p$min_peak_height, p$min_timepoints)
+                p$min_peak_height, p$min_timepoints, job$windows, isTRUE(p$adaptive_timepoints))
 }
 
-.asari_extract <- function(indices, raw, p) {
-    spectra <- MSnbase::spectra(raw[indices], BPPARAM = BiocParallel::SerialParam())
+.asari_extract <- function(job, raw, p) {
+    spectra <- MSnbase::spectra(raw[job$indices], BPPARAM = BiocParallel::SerialParam())
     asariTracks(spectra, p$mz_tolerance_ppm, p$min_intensity_threshold,
-                p$min_peak_height, p$min_timepoints)
+                p$min_peak_height, p$min_timepoints, job$windows, isTRUE(p$adaptive_timepoints))
 }
 
 # Interpolate scan numbers with linear extrapolation at either boundary.
@@ -247,11 +247,22 @@ PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_or
 #' @param intensity_method One of "max" (Asari default), "mean", "median",
 #' "trimmed_mean" or "sum". The trimmed mean drops 10 percent from each
 #' tail, rounded down. Only scans with retained signal contribute.
+#' @param scan_windows MS1 acquisition windows. "auto" uses varying scan window
+#' limits from file metadata. When limits equal observed m/z extrema, only
+#' clearly separated ranges trigger segmented processing.
+#' "full" disables window handling. Alternatively supply a two-column numeric
+#' matrix of inclusive lower and upper m/z limits in MS1 acquisition order.
+#' The rows repeat from the start of each file.
 #' @details Uses the Rcpp mass-track extraction and mass-grid construction of
 #' PerformAsariPeakProfiling. Settings are ppm (5, alias mz_tolerance_ppm),
 #' correction_tolerance_ppm (1), min_timepoints (6), min_intensity_threshold
 #' (1000), min_peak_height (100000), project_sample_number_small (10) and
 #' merge_complementary_rows (TRUE). Use repeated centroided MS1 scans.
+#' For segmented acquisitions, detections need not be consecutive. The default
+#' minimum is six or the number of MS1 scans covering that mass, whichever is
+#' smaller. An explicit min_timepoints (at least one) is enforced as supplied.
+#' Overlapping windows contribute separate observations to the same track.
+#' Only detections passing the intensity filters enter the summary.
 #' No chromatographic peak detection or retention time alignment is performed.
 #' @return An mSet with peakfilling$asari$features and peakfilling$asari$area.
 #' Each area value summarizes detected scans after adding satellite
@@ -260,7 +271,7 @@ PerformAsariPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_or
 #' @seealso \code{\link{PerformAsariPeakProfiling}}
 #' @export
 PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sample_order = "auto",
-                                         intensity_method = "max") {
+                                         intensity_method = "max", scan_windows = "auto") {
     choices <- c("max", "mean", "median", "trimmed_mean", "sum")
     if (!is.character(intensity_method) || length(intensity_method) != 1L ||
         !intensity_method %in% choices)
@@ -270,7 +281,8 @@ PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sampl
                  "merge_complementary_rows")
     if (length(Params) && !all(names(Params) %in% allowed))
         stop("Unsupported DIMS setting. See ?PerformAsariDIMSPeakProfiling")
-    .asari_profile(mSet, Params, ncore, sample_order, dims = TRUE, intensity_method = intensity_method)
+    .asari_profile(mSet, Params, ncore, sample_order, dims = TRUE, intensity_method = intensity_method,
+                   scan_windows = scan_windows)
 }
 
 .asari_dims_store <- function(mSet, p, samples, grid, processing) {
@@ -320,12 +332,47 @@ PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sampl
     mSet
 }
 
-.asari_profile <- function(mSet, Params, ncore, sample_order, dims, intensity_method = NULL) {
+# One row per acquired MS1 scan, in the same order as the extracted spectra.
+.asari_dims_windows <- function(spec, metadata, indices) {
+    n <- length(indices)
+    if (identical(spec, "full")) return(NULL)
+    if (identical(spec, "auto")) {
+        fields <- c("scanWindowLowerLimit", "scanWindowUpperLimit")
+        if (!all(fields %in% names(metadata))) return(NULL)
+        w <- as.matrix(metadata[indices, fields, drop = FALSE])
+        if (!is.numeric(w) || any(!is.finite(w)) || any(w[,1] < 0 | w[,1] >= w[,2]) ||
+            nrow(unique(w)) == 1L) return(NULL)
+        # mzXML can expose only the observed extrema. Require well-separated
+        # ranges to distinguish segmented scans from drifting full-scan edges.
+        if (all(c("lowMZ", "highMZ") %in% names(metadata)) &&
+            isTRUE(all(w[,1] == metadata$lowMZ[indices] & w[,2] == metadata$highMZ[indices]))) {
+            margin <- 0.1 * (w[,2] - w[,1])
+            # Ignore isolated outliers in longer acquisitions.
+            k <- floor(n / 10) + 1L
+            if (sort(w[,1] + margin, decreasing = TRUE)[k] <= sort(w[,2] - margin)[k])
+                return(NULL)
+            # Text headers can be rounded relative to binary centroid values.
+            w[,1] <- pmax(0, w[,1] * (1 - 1e-6))
+            w[,2] <- w[,2] * (1 + 1e-6)
+        }
+    } else {
+        if (is.data.frame(spec)) spec <- as.matrix(spec)
+        if (!is.matrix(spec) || !is.numeric(spec) || ncol(spec) != 2L || !nrow(spec) ||
+            any(!is.finite(spec)) || any(spec[,1] < 0 | spec[,1] >= spec[,2]))
+            stop("scan_windows must be 'auto', 'full', or a two-column matrix of lower and upper m/z limits")
+        w <- spec[rep_len(seq_len(nrow(spec)), n), , drop = FALSE]
+    }
+    storage.mode(w) <- "double"
+    w
+}
+
+.asari_profile <- function(mSet, Params, ncore, sample_order, dims, intensity_method = NULL,
+                           scan_windows = "full") {
     direct <- is.character(mSet)
     if (direct) mSet <- .asari_import(mSet)
     if (!methods::is(mSet, "mSet") || !length(mSet@rawOnDisk))
         stop("Import centroided data into mSet in onDisk mode first")
-    p <- .asari_params(Params)
+    p <- .asari_params(Params, dims = dims)
     raw <- mSet@rawOnDisk
     files <- MSnbase::fileNames(raw)
     ns <- length(files)
@@ -334,8 +381,15 @@ PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sampl
         ncore < 1 || ncore != floor(ncore)) stop("ncore must be a positive integer")
     ms1 <- which(MSnbase::msLevel(raw) == 1L)
     indices <- split(ms1, factor(MSnbase::fromFile(raw)[ms1], levels = seq_len(ns)))
+    jobs <- lapply(indices, function(i) list(indices = i))
     if (dims) {
         if (any(lengths(indices) == 0L)) stop("Each DIMS sample needs MS1 scans")
+        metadata <- Biobase::fData(raw)
+        for (s in seq_along(jobs))
+            jobs[[s]]$windows <- .asari_dims_windows(scan_windows, metadata, indices[[s]])
+        p$scan_windows <- scan_windows
+        p$windowed_samples <- vapply(jobs, function(job) !is.null(job$windows), logical(1))
+        p$adaptive_timepoints <- is.null(Params$min_timepoints)
     } else {
         rt <- MSnbase::rtime(raw)
         times <- lapply(indices, function(i) unname(rt[i]))
@@ -350,11 +404,13 @@ PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sampl
     # may carry queued MSnbase filters that must be applied when reading.
     if (direct) {
         sp <- Biobase::fData(raw)$spIdx
-        jobs <- Map(function(file, i) list(file = file, scans = sp[i]), files, indices)
-        names(jobs) <- names(indices)
+        for (s in seq_along(jobs)) {
+            jobs[[s]]$file <- files[s]
+            jobs[[s]]$scans <- sp[indices[[s]]]
+        }
         samples <- BiocParallel::bplapply(jobs, .asari_extract_file, p = p, BPPARAM = backend)
     } else {
-        samples <- BiocParallel::bplapply(indices, .asari_extract, raw = raw, p = p,
+        samples <- BiocParallel::bplapply(jobs, .asari_extract, raw = raw, p = p,
                                           BPPARAM = backend)
     }
     grid <- asariGrid(samples[processing], p)
@@ -364,6 +420,10 @@ PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sampl
     grid$index <- grid$index[restore, , drop = FALSE]
     grid$mass_shift_ppm <- grid$mass_shift_ppm[restore]
     grid$satellites <- grid$satellites[restore]
+    if (!length(grid$mz) && dims)
+        stop("No DIMS tracks passed the filters. Check scan_windows, min_timepoints, ",
+             "min_intensity_threshold and min_peak_height. Windowed samples: ",
+             sum(p$windowed_samples), "/", ns)
     if (!length(grid$mz)) stop("No mass tracks passed the intensity and scan thresholds")
     if (!dims) alignment <- .asari_align(samples, grid, times, p)
     for (s in seq_along(samples)) {

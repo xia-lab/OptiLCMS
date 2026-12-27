@@ -189,8 +189,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // asariTracks
-List asariTracks(List spectra, double ppm, double threshold, double height, int minimum);
-RcppExport SEXP _OptiLCMS_asariTracks(SEXP spectraSEXP, SEXP ppmSEXP, SEXP thresholdSEXP, SEXP heightSEXP, SEXP minimumSEXP) {
+List asariTracks(List spectra, double ppm, double threshold, double height, int minimum, Nullable<NumericMatrix> windows, bool adaptive);
+RcppExport SEXP _OptiLCMS_asariTracks(SEXP spectraSEXP, SEXP ppmSEXP, SEXP thresholdSEXP, SEXP heightSEXP, SEXP minimumSEXP, SEXP windowsSEXP, SEXP adaptiveSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -199,7 +199,9 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< double >::type threshold(thresholdSEXP);
     Rcpp::traits::input_parameter< double >::type height(heightSEXP);
     Rcpp::traits::input_parameter< int >::type minimum(minimumSEXP);
-    rcpp_result_gen = Rcpp::wrap(asariTracks(spectra, ppm, threshold, height, minimum));
+    Rcpp::traits::input_parameter< Nullable<NumericMatrix> >::type windows(windowsSEXP);
+    Rcpp::traits::input_parameter< bool >::type adaptive(adaptiveSEXP);
+    rcpp_result_gen = Rcpp::wrap(asariTracks(spectra, ppm, threshold, height, minimum, windows, adaptive));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -902,6 +904,7 @@ BEGIN_RCPP
 END_RCPP
 }
 
+RcppExport SEXP R_set_obiwarp(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP binYonX(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP binYonX_multi(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP breaks_on_nBins(SEXP, SEXP, SEXP, SEXP);
@@ -912,7 +915,6 @@ RcppExport SEXP getMZ(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP impute_with_linear_interpolation(SEXP, SEXP);
 RcppExport SEXP impute_with_linear_interpolation_base(SEXP, SEXP, SEXP);
 RcppExport SEXP massifquant(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
-RcppExport SEXP R_set_obiwarp(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 
 static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_DecoSpectra", (DL_FUNC) &_OptiLCMS_DecoSpectra, 9},
@@ -926,7 +928,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_dia_feature_preparation", (DL_FUNC) &_OptiLCMS_dia_feature_preparation, 3},
     {"_OptiLCMS_SpectraDeconvCore", (DL_FUNC) &_OptiLCMS_SpectraDeconvCore, 9},
     {"_OptiLCMS_asariDirectoryEntries", (DL_FUNC) &_OptiLCMS_asariDirectoryEntries, 1},
-    {"_OptiLCMS_asariTracks", (DL_FUNC) &_OptiLCMS_asariTracks, 5},
+    {"_OptiLCMS_asariTracks", (DL_FUNC) &_OptiLCMS_asariTracks, 7},
     {"_OptiLCMS_asariGrid", (DL_FUNC) &_OptiLCMS_asariGrid, 2},
     {"_OptiLCMS_asariLandmarks", (DL_FUNC) &_OptiLCMS_asariLandmarks, 4},
     {"_OptiLCMS_asariLowess", (DL_FUNC) &_OptiLCMS_asariLowess, 5},
@@ -971,6 +973,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_RectUnique", (DL_FUNC) &_OptiLCMS_RectUnique, 6},
     {"_OptiLCMS_continuousPtsAboveThreshold", (DL_FUNC) &_OptiLCMS_continuousPtsAboveThreshold, 5},
     {"_OptiLCMS_continuousPtsAboveThresholdIdx", (DL_FUNC) &_OptiLCMS_continuousPtsAboveThresholdIdx, 5},
+    {"R_set_obiwarp",                         (DL_FUNC) &R_set_obiwarp,                         18},
     {"binYonX",                               (DL_FUNC) &binYonX,                               14},
     {"binYonX_multi",                         (DL_FUNC) &binYonX_multi,                         14},
     {"breaks_on_nBins",                       (DL_FUNC) &breaks_on_nBins,                        4},
@@ -981,7 +984,6 @@ static const R_CallMethodDef CallEntries[] = {
     {"impute_with_linear_interpolation",      (DL_FUNC) &impute_with_linear_interpolation,       2},
     {"impute_with_linear_interpolation_base", (DL_FUNC) &impute_with_linear_interpolation_base,  3},
     {"massifquant",                           (DL_FUNC) &massifquant,                           14},
-    {"R_set_obiwarp",                         (DL_FUNC) &R_set_obiwarp,                         18},
     {NULL, NULL, 0}
 };
 

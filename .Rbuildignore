@@ -12,5 +12,3 @@ README.md
 ^\.\.Rcheck$
 ^tests/.*\.Rout$
 ^tests/.*\.Rout\.fail$
-
-^data-raw$

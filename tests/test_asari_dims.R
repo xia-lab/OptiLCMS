@@ -48,3 +48,35 @@ if (nzchar(folder) && nzchar(table_path)) {
         else stopifnot(all(x <= b$area + 0.5))
     }
 }
+
+# A single pass and a cycling segmented DIMS acquisition. Both overlap ions
+# should have twice as many observations as the other ions.
+windows <- rbind(c(50, 200), c(190, 300), c(285, 600))
+metadata <- data.frame(scanWindowLowerLimit = windows[,1], scanWindowUpperLimit = windows[,2])
+stopifnot(all(OptiLCMS:::.asari_dims_windows("auto", metadata, 1:3) == windows),
+          is.null(OptiLCMS:::.asari_dims_windows("full", metadata, 1:3)))
+for (cycles in c(1L, 6L)) {
+    scans <- lapply(seq_len(3L * cycles), function(i) {
+        mz <- list(c(100, 195), c(195, 250, 290), c(290, 450))[[1+(i-1)%%3]]
+        cbind(mz, 200000 + (i-1)*10000)
+    })
+    w <- OptiLCMS:::.asari_dims_windows(windows, NULL, seq_along(scans))
+    t1 <- OptiLCMS:::asariTracks(scans, 5, 1000, 100000, 6L, w, TRUE)
+    stopifnot(identical(t1$mz, c(100, 195, 250, 290, 450)),
+              all(vapply(t1$trace, nrow, integer(1)) == cycles*c(1,2,1,2,1)),
+              all(OptiLCMS:::asariDimsIntensity(t1$trace, "mean") ==
+                  c(200000,205000,210000,215000,220000) + (cycles-1)*15000))
+    strict <- OptiLCMS:::asariTracks(scans, 5, 1000, 100000, 2L, w, FALSE)
+    if (cycles == 1L) stopifnot(identical(strict$mz, c(195,290)))
+}
+
+# mzXML conversions may expose observed extrema as both sets of limits.
+extrema <- function(lo, hi) data.frame(lowMZ = lo, highMZ = hi,
+    scanWindowLowerLimit = lo, scanWindowUpperLimit = hi)
+segmented <- extrema(c(70.06, 292, 417, 560, 631, 757, 1007, 1386),
+                     c(295, 421, 564, 635, 761, 1011, 1390, 2499))
+inferred <- OptiLCMS:::.asari_dims_windows("auto", segmented, 1:8)
+full <- extrema(c(50.01, 50.05, 51.22), c(218, 499, 282))
+stopifnot(is.matrix(inferred), nrow(inferred) == 8L,
+          all(inferred[,1] <= segmented$lowMZ), all(inferred[,2] >= segmented$highMZ),
+          is.null(OptiLCMS:::.asari_dims_windows("auto", full, 1:3)))
