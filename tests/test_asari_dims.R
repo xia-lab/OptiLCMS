@@ -80,3 +80,39 @@ full <- extrema(c(50.01, 50.05, 51.22), c(218, 499, 282))
 stopifnot(is.matrix(inferred), nrow(inferred) == 8L,
           all(inferred[,1] <= segmented$lowMZ), all(inferred[,2] >= segmented$highMZ),
           is.null(OptiLCMS:::.asari_dims_windows("auto", full, 1:3)))
+
+# Broad, repeating bands can overlap most of the lower window. The same
+# upper-edge variation alone is insufficient to infer two acquisitions.
+wide <- extrema(c(71, 167, 70, 168), c(1000, 2400, 990, 2450))
+drifting <- extrema(c(71, 70, 70, 72), wide$highMZ)
+auto <- OptiLCMS:::.asari_dims_windows("auto", wide, 1:4, 0.5)
+stopifnot(is.matrix(auto), all(auto[c(2, 4), 1] == 583.5),
+          all(auto[c(1, 3), 2] < 583.5),
+          is.null(OptiLCMS:::.asari_dims_windows("auto", drifting, 1:4, 0.5)))
+
+# Distinct windows own disjoint parts of the overlap, even in reverse scan
+# order. At 202.5 the higher-mass window wins regardless of intensity.
+bands <- rbind(c(100,205), c(200,300))
+masses <- c(200, 201, 202.5, 204, 205)
+scans <- list(cbind(masses, c(200000,300000,900000,900000,900000)),
+              cbind(masses, c(800000,800000,400000,500000,600000)))
+split_tracks <- function(fraction, idx = 1:2) {
+    w <- OptiLCMS:::.asari_dims_windows(bands[idx,,drop=FALSE], NULL, idx, fraction)
+    OptiLCMS:::asariTracks(scans[idx], 5, 1000, 100000, 6L, w, TRUE)
+}
+mid <- split_tracks(0.5)
+stopifnot(identical(mid$mz, masses),
+          identical(mid$height, c(200000,300000,400000,500000,600000)),
+          identical(split_tracks(0.5, 2:1)$height, mid$height),
+          identical(split_tracks(1)$height, scans[[1]][,2]),
+          identical(split_tracks(0)$height, scans[[2]][,2]),
+          identical(split_tracks(0.1)$height, c(200000,800000,400000,500000,600000)),
+          all(vapply(mid$trace, nrow, integer(1)) == 1L),
+          all(vapply(split_tracks(0.5, c(1,2,1,2))$trace, nrow, integer(1)) == 2L),
+          all(vapply(split_tracks(NULL)$trace, nrow, integer(1)) == 2L))
+for (invalid in list(-1, 1.1, NA_real_, "unknown", c(0, 1)))
+    stopifnot(inherits(try(PerformAsariDIMSPeakProfiling(NULL, overlap_method = invalid),
+                           silent = TRUE), "try-error"))
+# Inferred limits retain the exact midpoint even with outer-edge padding.
+bounds <- OptiLCMS:::.asari_dims_windows("auto", extrema(bands[,1],bands[,2]), 1:2, 0.5)
+stopifnot(bounds[1,2] < 202.5, bounds[2,1] == 202.5)
