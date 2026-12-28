@@ -340,6 +340,7 @@ PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sampl
         row.names = rownames(area))
     p$workflow <- "DIMS"
     p$rt_align_on <- FALSE
+    mSet@params$infusion <- NULL
     mSet@params$BlankSub <- FALSE
     mSet@params$asari <- p
     mSet@peakpicking <- list()
@@ -349,7 +350,7 @@ PerformAsariDIMSPeakProfiling <- function(mSet, Params = NULL, ncore = 1L, sampl
         asari = list(features = f, area = area, reference = grid$reference,
                      sample_order = processing, mass_shift_ppm = grid$mass_shift_ppm))
     mSet@peakAnnotation <- list()
-    mSet
+    .dims_reset_ms2(mSet)
 }
 
 # Both DIMS workflows use the same ownership convention.
