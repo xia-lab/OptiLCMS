@@ -10,7 +10,9 @@ PerformInfusionImport(filesPath = NA)
 \item{filesPath}{Character vector of MS files with unique basenames.}
 }
 \value{
-An mSet with MS1 spectra, retention times and file names in MSnData.
+An mSet with MS1 scans indexed in \code{rawOnDisk} and paths in
+\code{rawfiles}. Keep the files available for profiling and plotting.
+Use \code{\link[=PerformDIMSnImport]{PerformDIMSnImport()}} after profiling to populate \code{MSnData}.
 }
 \description{
 Import MS1 scans for direct or flow injection analysis

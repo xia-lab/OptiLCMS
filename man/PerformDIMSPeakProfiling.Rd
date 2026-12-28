@@ -72,8 +72,10 @@ from 0 to 1 specifies the lower window's fraction. "combine" retains
 both observations for the existing intensity calculation.}
 }
 \value{
-An mSet with MSnData$peak_matrix containing mzmed (mean m/z),
+An mSet with \code{peakfilling$peak_matrix} containing mzmed (mean m/z),
 mzmin, mzmax and one intensity column per file. Missing peaks are NA.
+\code{peakfilling$FeatureGroupTable} contains the corresponding feature metadata.
+Sample groups are stored in \code{peakfilling$infusion_groups}.
 }
 \description{
 Detect and align infusion peaks across files
@@ -87,7 +89,7 @@ KDE uses the original overlapping observations for mass calibration,
 then applies the assigned limits to detection and scan coverage. CWT
 selects detected peaks by apex m/z. Inspect the assigned bounds in
 \code{mSet@params$infusion$effective_windows}. For KDE, each file's
-\code{MSnData$infusion_qc} entry reports the number of pooled observations
+\code{peakfilling$infusion_qc} entry reports the number of pooled observations
 removed by the overlap rule in \code{excluded_by_window}.
 
 KDE pools centroids within each file. Exact duplicate masses in one scan
@@ -117,8 +119,8 @@ the detector tests the original group intact.
 KDE S/N is a signal-to-floor ratio. DIMS reports the median of supported
 scan intensities. FIA integrates the largest contiguous event above a
 lower-quintile baseline using scan times in seconds.
-\code{MSnData$infusion_qc} records calibration counts, cutoff, actual gap,
+\code{peakfilling$infusion_qc} records calibration counts, cutoff, actual gap,
 bandwidth, fallback reason, mandatory centroid and span boundaries, and
 proposed, accepted (\code{splits}) and rejected valley counts.
-\code{MSnData$infusion_peaks} contains unaligned per-file peak tables.
+\code{peakfilling$infusion_peaks} contains unaligned per-file peak tables.
 }

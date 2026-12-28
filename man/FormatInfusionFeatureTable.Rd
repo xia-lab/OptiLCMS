@@ -14,7 +14,7 @@ FormatInfusionFeatureTable(mSet, minFraction = 0.1, minSamples = 0)
 \item{minSamples}{Minimum total number of samples with a detected peak.}
 }
 \value{
-An mSet with the filtered MSnData$peak_matrix.
+An mSet with filtered \code{peakfilling$peak_matrix} and \code{peakfilling$FeatureGroupTable}.
 }
 \description{
 Filter aligned infusion features by sample coverage

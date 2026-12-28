@@ -15,7 +15,7 @@ PerformSpectrumConsenus(
 )
 }
 \arguments{
-\item{mSet}{mSet Object after MS2 deconvolution.}
+\item{mSet}{An mSet after LC-MS deconvolution or \code{\link[=PerformDIMSnBlankSubtraction]{PerformDIMSnBlankSubtraction()}}.}
 
 \item{ppm2}{Numeric, MS2 m/z tolerance in ppm.}
 
@@ -34,4 +34,11 @@ mSet Object
 }
 \description{
 PerformSpectrumConsenus
+}
+\details{
+DI-DDA consensus uses only nonblank samples with a corrected
+spectrum for the feature. A fragment must occur in more than the
+requested fraction of contributing samples (all samples for 1).
+Single spectra are retained directly. Retention time and database
+correction are disabled for DI-DDA. Library searching is a separate step.
 }

@@ -2,7 +2,7 @@
 % Please edit documentation in R/MSn_processing.R
 \name{PerformDBSearchingBatch}
 \alias{PerformDBSearchingBatch}
-\title{PerformDBSearchingBatch}
+\title{Search an MS/MS database for LC-MS or direct infusion DDA features}
 \usage{
 PerformDBSearchingBatch(
   mSet = NULL,
@@ -13,37 +13,58 @@ PerformDBSearchingBatch(
   use_rt = FALSE,
   enableNL = FALSE,
   NLdatabase_path = NULL,
-  ncores = 1,
+  ncores = 1L,
   useEntropy = FALSE,
   databaseOptions = "all"
 )
 }
 \arguments{
-\item{mSet}{mSet Object contains raw spectral data after results consensus from \emph{PerformSpectrumConsenus}}
+\item{mSet}{An mSet returned by \code{\link[=PerformSpectrumConsenus]{PerformSpectrumConsenus()}}.}
 
-\item{ppm1}{numeric, ppm value of m/z for precursours;}
+\item{ppm1}{Precursor tolerance in ppm for library matching.}
 
-\item{ppm2}{numeric, ppm value of m/z for ms/ms fragments matching;}
+\item{ppm2}{Fragment tolerance in ppm for library matching.}
 
-\item{rt_tol}{numeric, retention time tolerance, in seconds. Only effective when use_rt is TRUE;}
+\item{rt_tol}{Retention time tolerance in seconds. Ignored for direct infusion.}
 
-\item{database_path}{character, specify the path of database (.sqlite format);}
+\item{database_path}{Path to an OptiLCMS SQLite spectral library.}
 
-\item{use_rt}{logical, to use retention time if TRUE;}
+\item{use_rt}{Retention time matching option. Ignored for direct infusion.}
 
-\item{enableNL}{logical, to enable use Neutral Loss matching for unmatched features if TRUE;}
+\item{enableNL}{Enable neutral loss matching for unmatched features.}
 
-\item{NLdatabase_path}{path of neutral loss database. Must be specified to a valid neutral loss database when enableNL is TRUE.}
+\item{NLdatabase_path}{Path to a neutral loss SQLite library when enabled.}
 
-\item{ncores}{Integer, number of CPU cores to use.}
+\item{ncores}{Positive integer number of workers.}
 
-\item{useEntropy}{Logical, whether to use entropy similarity during database searching (default FALSE).}
+\item{useEntropy}{Use entropy similarity instead of dot product similarity.}
 
-\item{databaseOptions}{Options of database for searching.}
+\item{databaseOptions}{Library sources to search, e.g. "all" or "hmdb_exp".}
 }
 \value{
-mSet Object
+The profiled mSet with \code{MSnResults$DBMatchRes} in consensus order.
+\code{MSnResults$Concensus_spec[[1]]} contains zero-based feature indices.
 }
 \description{
-PerformDBSearchingBatch
+Search an MS/MS database for LC-MS or direct infusion DDA features
+}
+\details{
+Searches existing consensus spectra without opening raw data files.
+DI-MS uses the stored nonblank MS1 scans and no retention time constraint.
+}
+\examples{
+\dontrun{
+files <- list.files("dda", pattern = "[.]mzXML$", full.names = TRUE)
+m <- PerformDIMSPeakProfiling(PerformInfusionImport(files), method = "KDE")
+# Alternatively use m <- PerformAsariDIMSPeakProfiling(files)
+m <- PerformDIMSnImport(m)
+m <- PerformDIMSnBlankSubtraction(m)
+m <- PerformSpectrumConsenus(m, ppm2 = 15)
+m <- PerformDBSearchingBatch(m, database_path = "metabolomics.sqlite")
+m <- PerformResultsExport(m)
+annotations <- FormatMSnAnnotation(m)
+}
+}
+\seealso{
+\code{\link[=PerformResultsExport]{PerformResultsExport()}}
 }
