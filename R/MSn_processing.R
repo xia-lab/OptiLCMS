@@ -542,13 +542,18 @@ PerformDIADeconvolution <- function(mSet= NULL,
 
 #' PerformSpectrumConsenus
 #'
-#' @param mSet mSet Object after MS2 deconvolution.
+#' @param mSet An mSet after LC-MS deconvolution or [PerformDIMSnBlankSubtraction()].
 #' @param ppm2 Numeric, MS2 m/z tolerance in ppm.
 #' @param concensus_fraction Numeric between 0 and 1, minimum fraction for consensus peaks.
 #' @param database_path Character, path to the SQLite database used for correction.
 #' @param use_rt Logical, whether to use retention time in consensus processing.
 #' @param user_dbCorrection Logical, whether to apply database-based correction.
 #' @param useEntropy Logical, whether to use entropy during consensus matching (default FALSE).
+#' @details DI-DDA consensus uses only nonblank samples with a corrected
+#'   spectrum for the feature. A fragment must occur in more than the
+#'   requested fraction of contributing samples (all samples for 1).
+#'   Single spectra are retained directly. Retention time and database
+#'   correction are disabled for DI-DDA. Library searching is a separate step.
 #'
 #' @return mSet Object
 #' @export
@@ -565,6 +570,10 @@ PerformSpectrumConsenus <- function(mSet = NULL,
     stop("mSet is missing! Please import your MSn data first with function \"PerformMSnImport\" and then run the data deconvolution, and then run this function!")
   }
   
+  if (!is.null(mSet@MSnData$dims_dda)) {
+    if (missing(ppm2)) ppm2 <- 15
+    return(.dims_consensus(mSet, ppm2, concensus_fraction, useEntropy))
+  }
   DecoedRes <- mSet@MSnResults$DecRes;
   MSn_data <- mSet@MSnData;
   ionmode <- MSn_data$ion_mode;
@@ -610,24 +619,38 @@ PerformSpectrumConsenus <- function(mSet = NULL,
   return(mSet)
 }
 
-#' PerformDBSearchingBatch
+#' Search an MS/MS database for LC-MS or direct infusion DDA features
 #'
-#' @param mSet mSet Object contains raw spectral data after results consensus from *PerformSpectrumConsenus*
-#' @param ppm1 numeric, ppm value of m/z for precursours;
-#' @param ppm2 numeric, ppm value of m/z for ms/ms fragments matching;
-#' @param rt_tol numeric, retention time tolerance, in seconds. Only effective when use_rt is TRUE;
-#' @param database_path character, specify the path of database (.sqlite format);
-#' @param use_rt logical, to use retention time if TRUE;
-#' @param enableNL logical, to enable use Neutral Loss matching for unmatched features if TRUE;
-#' @param NLdatabase_path path of neutral loss database. Must be specified to a valid neutral loss database when enableNL is TRUE.
-#' @param databaseOptions Options of database for searching.
-#' @param ncores Integer, number of CPU cores to use.
-#' @param useEntropy Logical, whether to use entropy similarity during database searching (default FALSE).
-#'
-#' @return mSet Object
+#' @param mSet An mSet returned by [PerformSpectrumConsenus()].
+#' @param ppm1 Precursor tolerance in ppm for library matching.
+#' @param ppm2 Fragment tolerance in ppm for library matching.
+#' @param rt_tol Retention time tolerance in seconds. Ignored for direct infusion.
+#' @param database_path Path to an OptiLCMS SQLite spectral library.
+#' @param use_rt Retention time matching option. Ignored for direct infusion.
+#' @param enableNL Enable neutral loss matching for unmatched features.
+#' @param NLdatabase_path Path to a neutral loss SQLite library when enabled.
+#' @param ncores Positive integer number of workers.
+#' @param useEntropy Use entropy similarity instead of dot product similarity.
+#' @param databaseOptions Library sources to search, e.g. "all" or "hmdb_exp".
+#' @details Searches existing consensus spectra without opening raw data files.
+#' DI-MS uses the stored nonblank MS1 scans and no retention time constraint.
+#' @return The profiled mSet with `MSnResults$DBMatchRes` in consensus order.
+#' `MSnResults$Concensus_spec[[1]]` contains zero-based feature indices.
+#' @examples
+#' \dontrun{
+#' files <- list.files("dda", pattern = "[.]mzXML$", full.names = TRUE)
+#' m <- PerformDIMSPeakProfiling(PerformInfusionImport(files), method = "KDE")
+#' # Alternatively use m <- PerformAsariDIMSPeakProfiling(files)
+#' m <- PerformDIMSnImport(m)
+#' m <- PerformDIMSnBlankSubtraction(m)
+#' m <- PerformSpectrumConsenus(m, ppm2 = 15)
+#' m <- PerformDBSearchingBatch(m, database_path = "metabolomics.sqlite")
+#' m <- PerformResultsExport(m)
+#' annotations <- FormatMSnAnnotation(m)
+#' }
+#' @seealso [PerformResultsExport()]
 #' @export
-#'
-PerformDBSearchingBatch <- function(mSet = NULL, 
+PerformDBSearchingBatch <- function(mSet = NULL,
                                     ppm1 = 5,
                                     ppm2 = 15,
                                     rt_tol = 0,
@@ -635,213 +658,87 @@ PerformDBSearchingBatch <- function(mSet = NULL,
                                     use_rt = FALSE,
                                     enableNL = FALSE,
                                     NLdatabase_path = NULL,
-                                    ncores = 1,
+                                    ncores = 1L,
                                     useEntropy = FALSE,
-                                    databaseOptions = "all"
-                                    ){
-  
-  # This function is a parallel function to enable the database searching in a parallel way
-  require(parallel);
-  if(is.null(mSet)){
-    stop("mSet is required! Please run \"PerformSpectrumConsenus\" before this step!")
-  }
-  if(database_path == ""){
-    stop("Database is required, please define a valid database via \"database_path\".")
-  }
-  if(!file.exists(database_path)){
-    stop("Your database doesnot exist in this path: ", database_path, ", please check!")
-  } else if(sub(pattern = "^(.*\\.|[^.]+)(?=[^.]*)", replacement = "", database_path, perl = TRUE) != "sqlite") {
-    stop("Your database is not a valid sqlite file!")
-  } else {
-    mSet@MSnData[["database_path"]] <- database_path;
-  }
-  if(!is.numeric(ppm1) | !is.numeric(ppm2)){
-    stop("ppm1 or ppm2 is not a numeric value!")
-  }
-  if(!is.numeric(rt_tol)){
-    stop("rt_tol is not a numeric value!")
-  }
-  ConsensusRes <- mSet@MSnResults[["Concensus_spec"]];
-  if(is.null(ConsensusRes)){
-    stop("Missing ConsensusRes is not allowed. Please try to run \"PerformSpectrumConsenus\" first!")
-  }
-  ionmode <- mSet@MSnData[["ion_mode"]];
-  if(ionmode != 0 & ionmode != 1){
-    stop("Ion mode must be 0 (ESI-) or 1 (ESI+). Please don't modify the value in mSet@MSnData[[\"ion_mode\"]],");
-  }
-  if(ncores <= 0){
-    warning("At least 1 cpu core required for processing!")
-  }
-  if(!is.integer(ncores)){
-    stop("\"ncores\" must be an integer!")
-  }
-  if(is.null(NLdatabase_path) & enableNL){
-    stop("'NLdatabase_path' must be specified because you are trying to use neutral loss database");
-  } else if(is.null(NLdatabase_path)) {
-    NLdatabase_path <- "";
-  }
-  if(enableNL){
-    if(!file.exists(NLdatabase_path)) stop("Your neutral loss database does not exist!");
-    if(sub(pattern = "^(.*\\.|[^.]+)(?=[^.]*)", replacement = "", NLdatabase_path, perl = TRUE) != "sqlite"){
-      stop("Your neutral loss database is not a valid sqlite file!");
-    } 
-  }
-  if(ionmode == 1L){
-    dbts <- generateMS2dbOpt_optilcms(databaseOptions, "positive")
-  } else {
-    dbts <- generateMS2dbOpt_optilcms(databaseOptions, "negative")
-  }
+                                    databaseOptions = "all") {
+  if (is.null(mSet) || is.null(mSet@MSnResults[["Concensus_spec"]]))
+    stop("Run PerformSpectrumConsenus() before database searching.")
+  if (!is.character(database_path) || length(database_path) != 1L ||
+      !file.exists(database_path) || dir.exists(database_path) ||
+      tools::file_ext(database_path) != "sqlite")
+    stop("Provide a valid SQLite database in database_path.")
+  if (enableNL && (!is.character(NLdatabase_path) || length(NLdatabase_path) != 1L ||
+                   !file.exists(NLdatabase_path) ||
+                   dir.exists(NLdatabase_path) || tools::file_ext(NLdatabase_path) != "sqlite"))
+    stop("Provide a valid neutral loss database in NLdatabase_path.")
+  # SQLite does not expand "~". Resolve both paths in the calling process
+  # so workers and later exports use the same files, even after setwd().
+  database_path <- normalizePath(database_path, mustWork = TRUE)
+  NLdatabase_path <- if (enableNL) normalizePath(NLdatabase_path, mustWork = TRUE) else ""
+  for (value in list(ppm1, ppm2))
+    if (!is.numeric(value) || length(value) != 1L || !is.finite(value) || value <= 0)
+      stop("ppm1 and ppm2 must be positive numbers.")
+  if (!is.numeric(rt_tol)) stop("rt_tol must be numeric.")
+  if (!is.numeric(ncores) || length(ncores) != 1L || !is.finite(ncores) ||
+      ncores < 1 || ncores != floor(ncores))
+    stop("ncores must be a positive integer.")
 
-  database_table <- dbts;
-  
-  num_fts <- length(ConsensusRes[[1]]);
-  seq_idx <- seq(0, num_fts-1);
-  rt_ms1 <- mSet@MSnData[["scanrts_ms1"]];
-  scan_ms1 <- mSet@MSnData[["scan_ms1"]];
-  
-  # need to process/format peak_mtx here for DIA case
-  if(mSet@MSnData$acquisitionMode == "DIA"){
-    peak_list <- mSet@MSnData[["peak_mtx"]];
-    # the library window is the feature's m/z (x[1]) +- ppm1, which SpectraSearching adds to both ends: x[2] and x[3] are the precursor EIC window of the
-    # deconvolution (m/z +- ppm1), and taking them here would search +- 2 * ppm1
-    peak_mtx_res <- vapply(peak_list, function(x){
-      c(x[1], x[1], x[5], x[6])
-    }, FUN.VALUE = vector(mode = "double", length = 4))
-    peak_matrix <- t(peak_mtx_res)
+  consensus <- mSet@MSnResults[["Concensus_spec"]]
+  infusion <- !is.null(mSet@MSnData$dims_dda)
+  peak_matrix <- mSet@MSnData$peak_mtx
+  if (infusion) {
+    if (isTRUE(use_rt)) warning("Retention time matching is disabled for DI-MS.")
+    scans <- mSet@MSnData$dims_dda$scans
+    scans <- scans[!seq_along(scans) %in% mSet@MSnResults$dims_dda$blanks]
+    times <- list()
+    mSet@MSnResults$DBAnnoteRes <- NULL
   } else {
-    peak_matrix <- mSet@MSnData[["peak_mtx"]];
-  }
-  cat("==== Database searching against", basename(database_path), "started ====\n");
-  if(ncores == 1){
-    res <- SpectraSearching(ConsensusRes, 
-                            seq_idx, 
-                            peak_matrix,
-                            ppm1, 
-                            ppm2, 
-                            rt_tol, 
-                            rt_ms1, 
-                            scan_ms1, 
-                            ion_mode = ionmode, 
-                            database_path = database_path, 
-                            database_table = database_table,
-                            enableNL = enableNL,
-                            NLdatabase_path = NLdatabase_path,
-                            useEntropy = useEntropy)
-  } else if (ncores > 1) {
-    # perform parallel searching
-    mem_num <- ceiling(num_fts/ncores); # number of members in each parallel
-    ft_idx_grps <- lapply(1:ncores, function(x){
-      rs <- seq_idx[(1 + (x-1)*mem_num):(x*mem_num)]
-      rs[!is.na(rs)]
-    })
-    
-    cl <- makeCluster(getOption("cl.cores", ncores))
-    clusterExport(cl, c("ft_idx_grps", 
-                        "ConsensusRes", "peak_matrix", 
-                        "ppm1", "ppm2", "rt_tol", "rt_ms1", 
-                        "scan_ms1", "ionmode", "database_path", "database_table",
-                        "enableNL", "useEntropy", "NLdatabase_path",
-                        "SpectraSearching"), envir = environment())
-    res1 <- list()
-    res1 <- parLapply(cl, 
-                      1:ncores, 
-                      function(x, ft_idx_grps, ConsensusRes, peak_matrix, 
-                               ppm1, ppm2, rt_tol, rt_ms1, 
-                               scan_ms1, ionmode, database_path, database_table, enableNL, 
-                               NLdatabase_path, useEntropy){
-                        res0 <- SpectraSearching(ConsensusRes, 
-                                                 ft_idx_grps[[x]], 
-                                                 peak_matrix,
-                                                 ppm1, 
-                                                 ppm2, 
-                                                 rt_tol, 
-                                                 rt_ms1, 
-                                                 scan_ms1, 
-                                                 ion_mode = ionmode, 
-                                                 database_path = database_path,
-                                                 database_table = database_table,
-                                                 enableNL = enableNL,
-                                                 NLdatabase_path = NLdatabase_path,
-                                                 useEntropy = useEntropy)
-                        res0},
-                      ft_idx_grps = ft_idx_grps,
-                      ConsensusRes = ConsensusRes,
-                      peak_matrix = peak_matrix,
-                      ppm1 = ppm1,
-                      ppm2 = ppm2,
-                      rt_tol = rt_tol,
-                      rt_ms1 = rt_ms1,
-                      scan_ms1 = scan_ms1,
-                      ionmode = ionmode,
-                      database_path = database_path,
-                      database_table = database_table,
-                      enableNL = enableNL,
-                      NLdatabase_path = NLdatabase_path,
-                      useEntropy = useEntropy)
-    stopCluster(cl)
-    res <- list()
-    for(i in 1:ncores){
-      res <- c(res, res1[[i]])
-    }
-    
-  } else {
-    # perform parallel searching
-    mem_num <- ceiling(num_fts/ncores); # number of members in each parallel
-    ft_idx_grps <- lapply(1:ncores, function(x){
-      rs <- seq_idx[(1 + (x-1)*mem_num):(x*mem_num)]
-      rs[!is.na(rs)]
-    })
-    
-    #register(bpstart(MulticoreParam(ncores)));
-    #register(bpstart(SnowParam(6)));
-    res1 <- bplapply(1:ncores, function(x, 
-                                        ConsensusRes, 
-                                        peak_matrix, 
-                                        ppm1, 
-                                        ppm2, 
-                                        rt_tol, 
-                                        rt_ms1, 
-                                        scan_ms1,
-                                        ionmode,
-                                        database_path,
-                                        database_table,
-                                        enableNL){
-      res0 <- SpectraSearching(ConsensusRes, 
-                              ft_idx_grps[[x]], 
-                              peak_matrix,
-                              ppm1, 
-                              ppm2, 
-                              rt_tol, 
-                              rt_ms1, 
-                              scan_ms1, 
-                              ion_mode = ionmode, 
-                              database_path = database_path, 
-                              database_table = database_table,
-                              enableNL = enableNL)
-      res0},
-      ConsensusRes = ConsensusRes,
-      peak_matrix = peak_matrix,
-      ppm1 = ppm1,
-      ppm2 = ppm2,
-      rt_tol = rt_tol,
-      rt_ms1 = rt_ms1,
-      scan_ms1 = scan_ms1,
-      ionmode = ionmode,
-      database_path = database_path,
-      database_table = database_table,
-      enableNL = enableNL,
-      BPPARAM = MulticoreParam(ncores));
-    #register(bpstop());
-    res <- list()
-    for(i in 1:ncores){
-      res <- c(res, res1[[i]])
+    scans <- mSet@MSnData$scan_ms1
+    times <- mSet@MSnData$scanrts_ms1
+    if (identical(mSet@MSnData$acquisitionMode, "DIA")) {
+      # SpectraSearching expands the precursor mass by ppm1 exactly once.
+      peak_matrix <- t(vapply(peak_matrix, function(x) x[c(1, 1, 5, 6)], numeric(4)))
     }
   }
-  cat("\n============ Searching finished successfully! ============");
-  mSet@MSnResults[["DBMatchRes"]] <- res;
-  return(mSet)
+  ionmode <- mSet@MSnData$ion_mode
+  if (length(ionmode) != 1L || !ionmode %in% 0:1)
+    stop("Ion mode must be 0 (ESI-) or 1 (ESI+).")
+  database_table <- generateMS2dbOpt_optilcms(databaseOptions,
+                                             if (ionmode == 1L) "positive" else "negative")
+  count <- length(consensus[[1]])
+  if (!count) stop("No consensus spectra to search.")
+  if (length(consensus[[2]]) != count || anyNA(consensus[[1]]) ||
+      any(consensus[[1]] < 0 | consensus[[1]] >= nrow(peak_matrix)))
+    stop("Consensus spectra do not match the MS1 feature table.")
+
+  args <- list(ConsensusRes = consensus, peak_matrix = peak_matrix,
+               ppm_ms1 = ppm1, ppm_ms2 = ppm2, rt_tol = rt_tol,
+               rt_ms1 = times, scan_ms1 = scans, ion_mode = ionmode,
+               database_path = database_path, database_table = database_table,
+               enableNL = enableNL, NLdatabase_path = NLdatabase_path,
+               useEntropy = useEntropy, direct_infusion = infusion)
+  cat("==== Database searching against", basename(database_path), "started ====\n")
+  workers <- min(ncores, count)
+  indices <- seq_len(count) - 1L
+  if (workers == 1L) {
+    res <- .msn_search_group(indices, args)
+  } else {
+    cl <- parallel::makeCluster(workers)
+    on.exit(parallel::stopCluster(cl), add = TRUE)
+    groups <- parallel::splitIndices(count, workers)
+    results <- parallel::parLapply(cl, lapply(groups, function(i) indices[i]),
+                                  .msn_search_group, args = args)
+    res <- do.call(c, results)
+  }
+  cat("\n============ Searching finished successfully! ============\n")
+  mSet@MSnData$database_path <- database_path
+  mSet@MSnResults$DBMatchRes <- res
+  mSet
 }
 
+.msn_search_group <- function(indices, args) {
+  do.call(SpectraSearching, c(list(idxs = indices), args))
+}
 #' PerformResultsExport
 #'
 #' @param mSet mSet Object containing DB search results.
@@ -993,7 +890,7 @@ FormatMSnAnnotation <- function(mSet = NULL,
     colnames(peak_mtx) <- c("mzmin", "mzmax", "rtmin", "rtmax")
   }
   peak_idx <- mSet@MSnResults[["Concensus_spec"]][[1]]
-  peak_mtx_identified <- peak_mtx[peak_idx+1,]
+  peak_mtx_identified <- peak_mtx[peak_idx+1, , drop = FALSE]
   MS1_peak_idx_all <- row.names(mSet@MSnData[["peak_mtx"]])
   if(is.null(MS1_peak_idx_all)){
     MS1_peak_idx_all <- c(1:nrow(mSet@MSnData[["peak_mtx"]]))
@@ -1208,7 +1105,7 @@ FormatMSnAnnotation <- function(mSet = NULL,
 
   keep_peak_idx <- vapply(topNResults, function(x){nrow(x) != 0}, logical(length = 1L))
   peak_idx_vals <- peak_idx+1
-  peak_mtx_identified <- peak_mtx_identified[keep_peak_idx, ]
+  peak_mtx_identified <- peak_mtx_identified[keep_peak_idx, , drop = FALSE]
   peak_idx_vals <- peak_idx_vals[keep_peak_idx]
   MS1_peak_idx_identified <- MS1_peak_idx_identified[keep_peak_idx]
   
@@ -1282,7 +1179,7 @@ FormatMSnAnnotation <- function(mSet = NULL,
       score_nums <- res_dt$Score_1[res_dt$InchiKey_1 == x]
       which(res_dt$InchiKey_1 == x)[which.max(score_nums)]
     }, integer(1L))
-    peak_mtx_res <- peak_mtx_identified[row_idx,]
+    peak_mtx_res <- peak_mtx_identified[row_idx, , drop = FALSE]
     res_dtx <- res_dt[row_idx,]
   } else if(all(!is.na(res_dt$Compound_1))){
     uniInks <- unique(tolower(res_dt$Compound_1));
@@ -1290,9 +1187,10 @@ FormatMSnAnnotation <- function(mSet = NULL,
       score_nums <- res_dt$Score_1[tolower(res_dt$Compound_1) == x]
       which(res_dt$Compound_1 == x)[which.max(score_nums)]
     }, integer(1L))
-    peak_mtx_res <- peak_mtx_identified[row_idx,]
+    peak_mtx_res <- peak_mtx_identified[row_idx, , drop = FALSE]
     res_dtx <- res_dt[row_idx,]
   } else {
+    row_idx <- seq_len(nrow(res_dt))
     peak_mtx_res <- peak_mtx_identified;
     res_dtx <- res_dt;
   }
@@ -1306,7 +1204,7 @@ FormatMSnAnnotation <- function(mSet = NULL,
   peak_idx_vals <- peak_idx_vals[row_idx]
   MS1_peak_idx_identified <- MS1_peak_idx_identified[row_idx]
   # generate metaboanalyst_input_clean.csv with MS2 results included
-  if(file.exists("metaboanalyst_input_clean_MS1.qs")){
+  if(is.null(mSet@MSnResults$dims_dda) && file.exists("metaboanalyst_input_clean_MS1.qs")){
     clean_ft_list <- ov_qs_read("metaboanalyst_input_clean_MS1.qs")
     unique_feats <- clean_ft_list[[2]]
     unique_feats$mzmin <- round(as.numeric(unique_feats$mzmin),4)

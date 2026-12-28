@@ -243,8 +243,8 @@ R_mzClust_hclust_rcpp <- function(x, num, d, eppm, eabs) {
     .Call(`_OptiLCMS_R_mzClust_hclust_rcpp`, x, num, d, eppm, eabs)
 }
 
-SpectraSearching <- function(ConsensusRes, idxs, peak_matrix, ppm_ms1, ppm_ms2, rt_tol, rt_ms1, scan_ms1, ion_mode, database_path = "", database_table = "all", use_rt = FALSE, enableNL = FALSE, NLdatabase_path = "", useEntropy = FALSE) {
-    .Call(`_OptiLCMS_SpectraSearching`, ConsensusRes, idxs, peak_matrix, ppm_ms1, ppm_ms2, rt_tol, rt_ms1, scan_ms1, ion_mode, database_path, database_table, use_rt, enableNL, NLdatabase_path, useEntropy)
+SpectraSearching <- function(ConsensusRes, idxs, peak_matrix, ppm_ms1, ppm_ms2, rt_tol, rt_ms1, scan_ms1, ion_mode, database_path = "", database_table = "all", use_rt = FALSE, enableNL = FALSE, NLdatabase_path = "", useEntropy = FALSE, direct_infusion = FALSE) {
+    .Call(`_OptiLCMS_SpectraSearching`, ConsensusRes, idxs, peak_matrix, ppm_ms1, ppm_ms2, rt_tol, rt_ms1, scan_ms1, ion_mode, database_path, database_table, use_rt, enableNL, NLdatabase_path, useEntropy, direct_infusion)
 }
 
 SpectraSearchingSingle <- function(ConsensusRes, idxs, peak_matrix, ppm_ms1, ppm_ms2, ion_mode, database_path = "", database_table = "all", enableNL = FALSE, NLdatabase_path = "", useEntropy = FALSE) {

@@ -1,45 +1,92 @@
 #' Import MS1 scans for direct or flow injection analysis
 #'
 #' @param filesPath Character vector of MS files with unique basenames.
-#' @return An mSet with MS1 spectra, retention times and file names in MSnData.
+#' @return An mSet with MS1 scans indexed in `rawOnDisk` and paths in
+#'   `rawfiles`. Keep the files available for profiling and plotting.
+#'   Use [PerformDIMSnImport()] after profiling to populate `MSnData`.
 #' @export
 PerformInfusionImport <- function(filesPath = NA) {
     if (!is.character(filesPath) || !length(filesPath) || anyNA(filesPath) ||
         any(!file.exists(filesPath)) || any(dir.exists(filesPath)))
         stop("Provide one or more existing MS files.")
-    if (anyDuplicated(basename(filesPath)))
+    paths <- unname(normalizePath(filesPath, mustWork = TRUE))
+    if (anyDuplicated(basename(paths)))
         stop("Infusion files must have unique basenames.")
-
-    read_file <- function(path) {
-        handle <- mzR::openMSfile(path, backend = "pwiz")
-        on.exit(mzR::close(handle))
-        header <- mzR::header(handle)
-        idx <- which(header$msLevel == 1L)
-        if (!length(idx)) stop("No MS1 scans in ", path)
-        scans <- mzR::peaks(handle, idx)
-        if (is.matrix(scans)) scans <- list(scans)
-        list(scans = scans, rt = header$retentionTime[idx],
-             centroided = header$centroided[idx],
-             observed = all(c("lowMZ", "highMZ", "scanWindowLowerLimit",
-                              "scanWindowUpperLimit") %in% names(header)) &&
-                 isTRUE(all(header$lowMZ[idx] == header$scanWindowLowerLimit[idx] &
-                            header$highMZ[idx] == header$scanWindowUpperLimit[idx])),
-             windows = if (all(c("scanWindowLowerLimit", "scanWindowUpperLimit") %in% names(header)))
-                 cbind(header$scanWindowLowerLimit[idx], header$scanWindowUpperLimit[idx]),
-             polarity = unique(header$polarity[idx]))
-    }
-    files <- lapply(unname(filesPath), read_file)
-    polarity <- unlist(lapply(files, "[[", "polarity"))
-    if (length(unique(polarity[!is.na(polarity)])) > 1L)
-        stop("MS1 scans must have a single polarity.")
-
     mSet <- methods::new("mSet")
-    mSet@MSnData <- list(scanrts_ms1 = lapply(files, "[[", "rt"),
-                         scan_windows = lapply(files, "[[", "windows"),
-                         window_extrema = vapply(files, "[[", logical(1), "observed"),
-                         centroided = lapply(files, "[[", "centroided"),
-                         scan_ms1 = lapply(files, "[[", "scans"),
-                         fileNames = basename(filesPath))
+    mSet@rawfiles <- paths
+    mSet@rawOnDisk <- MSnbase::readMSData(paths, mode = "onDisk", msLevel. = 1L)
+    .infusion_ms1(mSet)
+    mSet
+}
+
+# Move only the MS1 fields from older saved infusion objects. Keep their
+# in-memory scans usable even if the original files have since moved.
+.infusion_upgrade <- function(mSet) {
+    old <- mSet@MSnData
+    if (is.null(old$scan_ms1) || (!is.null(old$acquisitionMode) && is.null(old$peak_matrix)))
+        return(mSet)
+    inputs <- intersect(names(old), c("scan_ms1", "scanrts_ms1", "scan_windows",
+        "window_extrema", "centroided", "source_files", "ion_mode", "fileNames"))
+    results <- intersect(names(old), c("peak_matrix", "infusion_groups", "infusion_qc",
+                                       "infusion_peaks"))
+    mSet@peakfilling$infusion_ms1 <- old[inputs]
+    mSet@peakfilling[results] <- old[results]
+    if (length(old$source_files)) mSet@rawfiles <- old$source_files
+    if (!is.null(old$dims_dda)) inputs <- setdiff(inputs, "ion_mode")
+    mSet@MSnData[c(inputs, results)] <- NULL
+    if (!is.null(old$peak_matrix)) mSet <- .infusion_store(mSet, old$peak_matrix)
+    mSet
+}
+
+# Keep acquisition order and the original file indices even with interleaved MS2.
+.infusion_ms1 <- function(mSet) {
+    if (!is.null(mSet@peakfilling$infusion_ms1)) return(mSet@peakfilling$infusion_ms1)
+    raw <- mSet@rawOnDisk
+    files <- MSnbase::fileNames(raw)
+    if (!length(files)) stop("Run PerformInfusionImport() first.")
+    h <- Biobase::fData(raw)
+    ms1 <- which(h$msLevel == 1L)
+    idx <- unname(split(ms1, factor(MSnbase::fromFile(raw)[ms1], levels = seq_along(files))))
+    if (any(!lengths(idx))) stop("No MS1 scans in ", files[which(!lengths(idx))[1L]])
+    polarity <- unique(h$polarity[ms1])
+    polarity <- polarity[!is.na(polarity)]
+    if (length(polarity) > 1L) stop("MS1 scans must have a single polarity.")
+    limits <- c("scanWindowLowerLimit", "scanWindowUpperLimit")
+    has_limits <- all(limits %in% names(h))
+    list(fileNames = basename(files), source_files = files, ion_mode = polarity,
+         scan_indices = lapply(idx, function(i) h$spIdx[i]),
+         scanrts_ms1 = lapply(idx, function(i) h$retentionTime[i]),
+         centroided = lapply(idx, function(i) h$centroided[i]),
+         scan_windows = lapply(idx, function(i) if (has_limits)
+             cbind(h$scanWindowLowerLimit[i], h$scanWindowUpperLimit[i])),
+         window_extrema = vapply(idx, function(i)
+             has_limits && all(c("lowMZ", "highMZ") %in% names(h)) &&
+             isTRUE(all(h$lowMZ[i] == h$scanWindowLowerLimit[i] &
+                        h$highMZ[i] == h$scanWindowUpperLimit[i])), logical(1)))
+}
+
+.infusion_scans <- function(data, i) {
+    if (!is.null(data$scan_ms1)) return(data$scan_ms1[[i]])
+    handle <- mzR::openMSfile(data$source_files[i], backend = "pwiz")
+    on.exit(mzR::close(handle))
+    scans <- mzR::peaks(handle, data$scan_indices[[i]])
+    if (is.matrix(scans)) list(scans) else scans
+}
+
+# Keep feature metadata and sample intensities in the same order after filtering.
+.infusion_store <- function(mSet, tab, bins = NULL, peaks = NULL) {
+    counts <- rowSums(!is.na(tab[, -(1:3), drop = FALSE]))
+    ft <- S4Vectors::DataFrame(mzmed = tab$mzmed, mzmin = tab$mzmin, mzmax = tab$mzmax,
+        rtmed = numeric(nrow(tab)), rtmin = numeric(nrow(tab)), rtmax = numeric(nrow(tab)),
+        npeaks = as.integer(counts), row.names = rownames(tab))
+    if (length(bins) && identical(mSet@params$infusion$mode, "FIA")) {
+        ft$rtmed <- vapply(bins, function(i) stats::median(peaks$rt[i]), numeric(1))
+        ft$rtmin <- vapply(bins, function(i) min(peaks$rtmin[i]), numeric(1))
+        ft$rtmax <- vapply(bins, function(i) max(peaks$rtmax[i]), numeric(1))
+    }
+    mSet@peakfilling$peak_matrix <- tab
+    mSet@peakfilling$FeatureGroupTable <- ft
+    mSet@peakgrouping <- list(ft)
     mSet
 }
 
@@ -108,7 +155,7 @@ PerformInfusionImport <- function(filesPath = NA) {
 #' then applies the assigned limits to detection and scan coverage. CWT
 #' selects detected peaks by apex m/z. Inspect the assigned bounds in
 #' `mSet@params$infusion$effective_windows`. For KDE, each file's
-#' `MSnData$infusion_qc` entry reports the number of pooled observations
+#' `peakfilling$infusion_qc` entry reports the number of pooled observations
 #' removed by the overlap rule in `excluded_by_window`.
 #'
 #' KDE pools centroids within each file. Exact duplicate masses in one scan
@@ -138,16 +185,18 @@ PerformInfusionImport <- function(filesPath = NA) {
 #' KDE S/N is a signal-to-floor ratio. DIMS reports the median of supported
 #' scan intensities. FIA integrates the largest contiguous event above a
 #' lower-quintile baseline using scan times in seconds.
-#' `MSnData$infusion_qc` records calibration counts, cutoff, actual gap,
+#' `peakfilling$infusion_qc` records calibration counts, cutoff, actual gap,
 #' bandwidth, fallback reason, mandatory centroid and span boundaries, and
 #' proposed, accepted (`splits`) and rejected valley counts.
-#' `MSnData$infusion_peaks` contains unaligned per-file peak tables.
+#' `peakfilling$infusion_peaks` contains unaligned per-file peak tables.
 #' @param scales Positive integer wavelet scales for CWT.
 #' @param groups One label per file in input order, optionally named by file,
 #'   or a two-column table of file names and labels. Defaults to one group.
 #' @param ncores Positive integer number of workers (files for KDE, scans for CWT).
-#' @return An mSet with MSnData$peak_matrix containing mzmed (mean m/z),
+#' @return An mSet with `peakfilling$peak_matrix` containing mzmed (mean m/z),
 #'   mzmin, mzmax and one intensity column per file. Missing peaks are NA.
+#'   `peakfilling$FeatureGroupTable` contains the corresponding feature metadata.
+#'   Sample groups are stored in `peakfilling$infusion_groups`.
 #' @export
 PerformDIMSPeakProfiling <- function(mSet, method = "cwt", noise = NA,
                                      snthresh = 3, ppm = 10, scales = c(1, 4, 9),
@@ -155,29 +204,34 @@ PerformDIMSPeakProfiling <- function(mSet, method = "cwt", noise = NA,
                                      mode = "DIMS", minScans = NULL, minScanFraction = 0.1,
                                      bandwidth = NULL, valleyRatio = 0.7,
                                      scan_windows = "auto", overlap_method = "midpoint") {
-    files <- mSet@MSnData$fileNames
+    mSet <- .infusion_upgrade(mSet)
+    data <- .infusion_ms1(mSet)
+    files <- data$fileNames
     labels <- .infusion_groups(groups, files)
-    windows <- .infusion_windows(mSet@MSnData, scan_windows, overlap_method)
-    detected <- .infusion_detect(mSet, method, noise, snthresh, ppm, scales, ncores,
+    windows <- .infusion_windows(data, scan_windows, overlap_method)
+    detected <- .infusion_detect(data, method, noise, snthresh, ppm, scales, ncores,
                                  mode, minScans, minScanFraction, bandwidth, valleyRatio,
                                  windows)
-    mSet@params$infusion <- list(scan_windows = scan_windows, overlap_method = overlap_method,
+    mSet@params$asari <- NULL
+    mSet@peakfilling$asari <- NULL
+    mSet@params$infusion <- list(method = tolower(method),
+                                mode = if (tolower(method) == "kde") attr(detected[[1]], "qc")$mode else "DIMS",
+                                scan_windows = scan_windows, overlap_method = overlap_method,
                                 effective_windows = lapply(windows, "[[", "effective"))
     peaks <- do.call(rbind, detected)
+    mSet@peakfilling$infusion_peaks <- stats::setNames(detected, files)
     if (tolower(method) == "kde") {
-        mSet@MSnData$infusion_qc <- stats::setNames(lapply(detected, attr, "qc"), files)
-        mSet@MSnData$infusion_peaks <- stats::setNames(detected, files)
+        mSet@peakfilling$infusion_qc <- stats::setNames(lapply(detected, attr, "qc"), files)
         bins <- .infusion_align(peaks, ppm)
     } else {
-        mSet@MSnData$infusion_qc <- NULL
-        mSet@MSnData$infusion_peaks <- NULL
+        mSet@peakfilling$infusion_qc <- NULL
         bins <- .infusion_bins(peaks$mz, ppm)
     }
     aligned <- infusionMatrix(bins, peaks$mz, peaks$sample, peaks$into, length(files))
     colnames(aligned) <- c("mzmed", "mzmin", "mzmax", files)
-    mSet@MSnData$peak_matrix <- as.data.frame(aligned, optional = TRUE)
-    mSet@MSnData$infusion_groups <- labels
-    mSet
+    mSet@peakfilling$infusion_groups <- labels
+    mSet <- .infusion_store(mSet, as.data.frame(aligned, optional = TRUE), bins, peaks)
+    .dims_reset_ms2(mSet)
 }
 
 #' Save detected infusion peaks for one file
@@ -192,12 +246,13 @@ PerformIndividualDIMSPeakProfiling <- function(mSet, method = "cwt", noise = NA,
                                                mode = "DIMS", minScans = NULL, minScanFraction = 0.1,
                                                bandwidth = NULL, valleyRatio = 0.7,
                                                scan_windows = "auto", overlap_method = "midpoint") {
-    if (length(mSet@MSnData$scan_ms1) != 1L) stop("Expected exactly one file.")
-    windows <- .infusion_windows(mSet@MSnData, scan_windows, overlap_method)
-    peaks <- .infusion_detect(mSet, method, noise, snthresh, ppm, scales, ncores,
+    data <- .infusion_ms1(.infusion_upgrade(mSet))
+    if (length(data$fileNames) != 1L) stop("Expected exactly one file.")
+    windows <- .infusion_windows(data, scan_windows, overlap_method)
+    peaks <- .infusion_detect(data, method, noise, snthresh, ppm, scales, ncores,
                               mode, minScans, minScanFraction, bandwidth, valleyRatio,
                               windows)
-    stem <- tools::file_path_sans_ext(basename(mSet@MSnData$fileNames))
+    stem <- tools::file_path_sans_ext(basename(data$fileNames))
     ov_qs_save(peaks, file = paste0(stem, "_peakTable.qs"))
 }
 
@@ -227,23 +282,29 @@ PerformIndividualInusionFeatureDection <- function(...) {
 #' @param mSet An mSet with detected infusion features.
 #' @param minFraction Minimum fraction of samples in at least one group.
 #' @param minSamples Minimum total number of samples with a detected peak.
-#' @return An mSet with the filtered MSnData$peak_matrix.
+#' @return An mSet with filtered `peakfilling$peak_matrix` and `peakfilling$FeatureGroupTable`.
 #' @export
 FormatInfusionFeatureTable <- function(mSet, minFraction = 0.1, minSamples = 0) {
     .infusion_number(minFraction, "minFraction")
     .infusion_number(minSamples, "minSamples", TRUE)
     if (minFraction > 1) stop("minFraction cannot exceed one.")
-    tab <- mSet@MSnData$peak_matrix
-    files <- mSet@MSnData$fileNames
+    mSet <- .infusion_upgrade(mSet)
+    tab <- mSet@peakfilling$peak_matrix
+    files <- .infusion_ms1(mSet)$fileNames
     if (!length(files) || is.null(tab) || !identical(colnames(tab)[-(1:3)], files))
         stop("Run PerformDIMSPeakProfiling before formatting.")
-    groups <- .infusion_groups(mSet@MSnData$infusion_groups, files)
+    groups <- .infusion_groups(mSet@peakfilling$infusion_groups, files)
     present <- !is.na(tab[, -(1:3), drop = FALSE])
     keep <- rep(FALSE, nrow(tab))
     for (idx in split(seq_along(files), groups))
         keep <- keep | rowMeans(present[, idx, drop = FALSE]) >= minFraction
-    mSet@MSnData$peak_matrix <- tab[keep & rowSums(present) >= minSamples, , drop = FALSE]
-    mSet
+    keep <- keep & rowSums(present) >= minSamples
+    if (all(keep)) return(mSet)
+    mSet@peakfilling$peak_matrix <- tab[keep, , drop = FALSE]
+    ft <- mSet@peakfilling$FeatureGroupTable[keep, , drop = FALSE]
+    mSet@peakfilling$FeatureGroupTable <- ft
+    mSet@peakgrouping <- list(ft)
+    .dims_reset_ms2(mSet)
 }
 
 # Sorted endpoints bound every member's deviation from the running mean.
@@ -269,8 +330,9 @@ FormatInfusionFeatureTable <- function(mSet, minFraction = 0.1, minSamples = 0) 
 .infusion_windows <- function(data, spec, method) {
     fraction <- .dims_overlap_fraction(method)
     auto <- identical(spec, "auto")
-    plans <- lapply(seq_along(data$scan_ms1), function(i) {
-        idx <- seq_along(data$scan_ms1[[i]])
+    scans <- if (is.null(data$scan_indices)) data$scan_ms1 else data$scan_indices
+    plans <- lapply(seq_along(scans), function(i) {
+        idx <- seq_along(scans[[i]])
         if (auto) {
             raw <- data$scan_windows[[i]]
             if (!is.null(raw)) {
@@ -307,11 +369,11 @@ FormatInfusionFeatureTable <- function(mSet, minFraction = 0.1, minSamples = 0) 
     stats::setNames(plans, data$fileNames)
 }
 
-.infusion_detect <- function(mSet, method, noise, snthresh, ppm, scales, ncores,
+.infusion_detect <- function(data, method, noise, snthresh, ppm, scales, ncores,
                              mode, minScans, minScanFraction, bandwidth, valleyRatio,
                              windows) {
-    scans <- mSet@MSnData$scan_ms1
-    files <- mSet@MSnData$fileNames
+    files <- data$fileNames
+    scans <- lapply(seq_along(files), function(i) .infusion_scans(data, i))
     if (!is.list(scans) || !length(scans) || length(scans) != length(files) ||
         anyDuplicated(files) || anyNA(files) || any(!lengths(scans)))
         stop("Expected MS1 scans and a unique name for each file.")
@@ -323,7 +385,7 @@ FormatInfusionFeatureTable <- function(mSet, minFraction = 0.1, minSamples = 0) 
     if (!ncores) stop("ncores must be positive.")
     if (!ppm) stop("ppm must be positive.")
     if (method == "kde") {
-        if (any(unlist(mSet@MSnData$centroided) == FALSE, na.rm = TRUE))
+        if (any(unlist(data$centroided) == FALSE, na.rm = TRUE))
             stop("KDE requires centroid MS1 spectra. Centroid profile data first.")
         mode <- match.arg(toupper(mode), c("DIMS", "FIA"))
         if (!is.null(minScans)) {
@@ -343,7 +405,7 @@ FormatInfusionFeatureTable <- function(mSet, minFraction = 0.1, minSamples = 0) 
                        sn = snthresh, ppm = ppm)
         jobs <- lapply(seq_along(scans), function(i) {
             list(scans = scans[[i]], windows = windows[[i]],
-                 rt = mSet@MSnData$scanrts_ms1[[i]], sample = i)
+                 rt = data$scanrts_ms1[[i]], sample = i)
         })
         workers <- min(ncores, length(jobs))
         if (workers == 1L) return(lapply(jobs, .infusion_kde, config))
