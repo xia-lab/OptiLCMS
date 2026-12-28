@@ -2,7 +2,7 @@
 % Please edit documentation in R/MSn_processing.R
 \name{PerformMirrorPlotting}
 \alias{PerformMirrorPlotting}
-\title{PerformMirrorPlotting}
+\title{Plot consensus MS/MS spectra against exported library matches}
 \usage{
 PerformMirrorPlotting(
   mSet = NULL,
@@ -17,24 +17,40 @@ PerformMirrorPlotting(
 )
 }
 \arguments{
-\item{mSet}{mSet}
+\item{mSet}{An mSet after \code{\link[=PerformResultsExport]{PerformResultsExport()}} with \code{type = 0L}.}
 
-\item{cutoff_relative}{cutoff value for relative intensity}
+\item{cutoff_relative}{Minimum intensity as a percentage of each spectrum's base peak.}
 
-\item{ppm}{ppm of mz of msms fragment}
+\item{ppm}{Fragment matching tolerance in ppm.}
 
-\item{display_plot}{display mirror plot or not, TRUE or FALSE, default is FALSE}
+\item{display_plot}{Print plots on the current graphics device instead of saving files.}
 
-\item{width}{width of the image, default is 8}
+\item{width, height}{Output width and height in inches.}
 
-\item{height}{height of the image, default is 6}
+\item{dpi}{Output resolution in dots per inch.}
 
-\item{dpi}{dpi value, default is 300}
+\item{format}{Cairo output format, such as \code{"png"} or \code{"pdf"}.}
 
-\item{format}{Character, output image format, e.g. "png" (default "png").}
-
-\item{interactive}{to make figure interactive, default is FALSE. TRUE or FALSE.}
+\item{interactive}{Reserved for compatibility. Plots are static.}
+}
+\value{
+Invisibly, the names of files saved in the working directory, or
+an empty character vector when displaying plots.
 }
 \description{
-PerformMirrorPlotting
+Plot consensus MS/MS spectra against exported library matches
+}
+\details{
+The upper spectrum is the experimental consensus and the lower
+spectrum is the library match. Diamonds indicate matching fragments.
+Direct infusion plots use the one-based MS1 feature row and precursor
+m/z without retention time. LC-DDA and LC-DIA plots include retention time.
+Each usable library match is plotted in export order. Set \code{topN} in
+\code{\link[=PerformResultsExport]{PerformResultsExport()}} to limit the number of matches per feature.
+}
+\examples{
+\dontrun{
+mSet <- PerformResultsExport(mSet, type = 0L, topN = 1L)
+PerformMirrorPlotting(mSet, ppm = 15)
+}
 }

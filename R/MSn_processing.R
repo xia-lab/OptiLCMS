@@ -1280,254 +1280,156 @@ FormatMSnAnnotation <- function(mSet = NULL,
 }
 
 
-# Function to parse the MS2Peaks string into a two-column matrix
+# Library spectra may mix spaces and tabs, including within a single entry.
 parse_ms2peaks <- function(ms2peaks_str) {
-  # Split the string into lines
-  lines <- strsplit(ms2peaks_str, "\n")[[1]]
-  
-  # Split each line into mz and intensity, and convert to numeric
-  # need to determine mz and intensity values are separated by " " or "\t", because there are two types in the sqlite database even in one entry
-  # Process each line individually to handle different delimiters
-  peaks <- lapply(lines, function(line) {
-    # Determine delimiter by checking for tabs or spaces
-    delimiter <- ifelse(grepl("\t", line), "\t", " ")
-    # Split the line using the determined delimiter and convert to numeric
-    numeric_line <- as.numeric(strsplit(trimws(line), delimiter)[[1]])
-    return(numeric_line)
-  })
-  
-  # Combine all the peaks into a matrix, handling potential uneven lengths by padding with NA
-  max_length <- max(sapply(peaks, length))
-  peaks_matrix <- do.call(rbind, lapply(peaks, function(x) {
-    c(x, rep(NA, max_length - length(x)))
-  }))
-  
-  # Remove rows that contain NAs (which may have been due to empty or incorrect format lines)
-  peaks_matrix <- peaks_matrix[!apply(is.na(peaks_matrix), 1, any), ]
-  
-  # Ensure the result is a matrix with two columns
-  if (length(peaks_matrix) == 2) {
-    peaks_matrix <- matrix(peaks_matrix, nrow = 1)  # Convert single row vector to a matrix
-  }
-  return(peaks_matrix)
+  if (!length(ms2peaks_str) || is.na(ms2peaks_str) || !nzchar(ms2peaks_str))
+    return(matrix(numeric(), ncol = 2L))
+  lines <- strsplit(ms2peaks_str, "\n", fixed = TRUE)[[1L]]
+  fields <- strsplit(trimws(lines), "[[:space:]]+")
+  peaks <- t(vapply(fields, function(x) suppressWarnings(as.numeric(x[1:2])), numeric(2)))
+  peaks[is.finite(peaks[, 1]) & is.finite(peaks[, 2]), , drop = FALSE]
 }
 
-
-
-
-## normalize the spectrum
-normalize_spectrum <- function(spec, cutoff_relative){
-  ##cutoff_relative: relative noise cutoff
+normalize_spectrum <- function(spec, cutoff_relative) {
   tmp <- data.frame(mz = spec[, 1], intensity = spec[, 2])
-  tmp$normalized <- round((tmp$intensity/max(tmp$intensity)) * 100)
-  subset(tmp, tmp$normalized >= cutoff_relative)
+  tmp <- tmp[is.finite(tmp$mz) & tmp$mz > 0 &
+             is.finite(tmp$intensity) & tmp$intensity > 0, , drop = FALSE]
+  if (!nrow(tmp)) stop("A mirror spectrum needs at least one positive peak.")
+  tmp$normalized <- tmp$intensity / max(tmp$intensity) * 100
+  tmp[tmp$normalized >= cutoff_relative, , drop = FALSE]
 }
 
-# Calculate the ppm difference
-ppm_diff <- function(mz1, mz2, ppm) {
-  abs(mz1 - mz2) / mz2 * 1e6 <= ppm
-}
-
-# Find matching m/z values within the ppm tolerance
-find_matches <- function(top_mz, bottom_mz, ppm) {
-  matched <- vector("list", length(top_mz))
-  for (i in seq_along(top_mz)) {
-    matched[[i]] <- which(ppm_diff(top_mz[i], bottom_mz, ppm))
-  }
-  matched
-}
-
-
-MirrorPlotting <- function(spec.top, 
-                           spec.bottom, 
-                           ppm = 25, 
-                           title= NULL, 
-                           subtitle = NULL,
-                           cutoff_relative = 5) {
-  
-  if (is.null(spec.top) || is.null(spec.bottom)) {
-    stop("spec.top and spec.bottom cannot be NULL.")
-  }
-  #save(spec.top, spec.bottom, ppm, title, subtitle, cutoff_relative, file = "MirrorPlotting__results.rda")
+MirrorPlotting <- function(spec.top, spec.bottom, ppm = 25, title = NULL,
+                           subtitle = NULL, cutoff_relative = 5) {
   top <- normalize_spectrum(spec.top, cutoff_relative)
   bottom <- normalize_spectrum(spec.bottom, cutoff_relative)
-  
-  ### Calculate the ppm difference
-  ##ppm_diff <- function(mz1, mz2) {
-  ##  abs(mz1 - mz2) / mz2 * 1e6
-  ##}
-  ##
-  ### Find matching m/z values within the ppm tolerance
-  ##matches <- which(sapply(top$mz, function(mz_top) {
-  ##  sapply(bottom$mz, function(mz_bottom) {
-  ##    ppm_diff(mz_top, mz_bottom) <= ppm
-  ##  }) %>% any
-  ##}))
-  
-  matches <- find_matches(top$mz, bottom$mz, ppm)
-  
-  # Add an additional column for plotting stars
-  library(dplyr)
-  top$star_intensity <- ifelse(matches %in% 1:nrow(bottom), top$normalized + 5, NA)
-  #top$star_intensity <- ifelse(1:nrow(top) %in% matches, top$normalized + 5, NA)
+  # A mass can match more than one reference peak within tolerance.
+  matched <- vapply(top$mz, function(mz)
+    any(abs(mz - bottom$mz) <= bottom$mz * ppm * 1e-6), logical(1))
+  top$star_intensity <- ifelse(matched, top$normalized + 5, NA_real_)
 
-  # Plotting with ggplot2
-  library(ggplot2)
-  
-  ## determine the x axis range
-  range_top <- range(top$mz, na.rm = TRUE)
-  range_bottom <- range(bottom$mz, na.rm = TRUE)
-  # The actual limits will be the minimum of the combined ranges and the maximum of the combined ranges
-  x_axis_limits <- range(c(range_top, range_bottom), na.rm = TRUE)
-  ## modify the range if it's too narrow
-  if (x_axis_limits[2] - x_axis_limits[1] <= 50) {
-    mean_x_axis_limits <- mean(x_axis_limits)
-    x_axis_limits <- c(mean_x_axis_limits-25, mean_x_axis_limits+25)
-  }
-  
-  # Check if there are any non-NA values in star_intensity
-  #could add a layer for structure 
-  #inchikey <- "IKGXIBQEEMLURG-NVPNHPEKSA-N"
-  #compound <- ChemmineR::pubchemInchikey2sdf(inchikey)
-  #plot(compound$sdf_set)
-  if (any(!is.na(top$star_intensity))) {
-    p <- ggplot() +
-      geom_segment(data=top, aes(x = mz, xend = mz, y = 0, yend = normalized), color = "blue") +
-      geom_segment(data=bottom, aes(x = mz, xend = mz, y = 0, yend = -normalized), color = "red") +
-      geom_point(data=top, aes(x = mz, y = star_intensity), shape=18, color="red", size=2, na.rm = TRUE) +
-      labs(title = title, subtitle = subtitle, y = "Relative Intensity (%)", x = "m/z") +
-      theme_minimal() +
-      xlim(x_axis_limits) +
-      ylim(-105, 105)
-  }else{
-    p <- ggplot() +
-      geom_segment(data=top, aes(x = mz, xend = mz, y = 0, yend = normalized), color = "blue") +
-      geom_segment(data=bottom, aes(x = mz, xend = mz, y = 0, yend = -normalized), color = "red") +
-      labs(title = title, subtitle = subtitle, y = "Relative Intensity (%)", x = "m/z") +
-      theme_minimal() +
-      xlim(x_axis_limits) +
-      ylim(-105, 105)
-  }
-  
-  return(p)
+  limits <- range(top$mz, bottom$mz)
+  if (diff(limits) < 50) limits <- mean(limits) + c(-25, 25)
+  ggplot() +
+    geom_segment(data = top, aes(x = mz, xend = mz, y = 0, yend = normalized), color = "blue") +
+    geom_segment(data = bottom, aes(x = mz, xend = mz, y = 0, yend = -normalized), color = "red") +
+    geom_point(data = top, aes(x = mz, y = star_intensity), shape = 18, color = "red",
+               size = 2, na.rm = TRUE) +
+    labs(title = title, subtitle = subtitle, y = "Relative Intensity (%)", x = "m/z") +
+    theme_minimal() + xlim(limits) + ylim(-105, 105)
 }
 
+.save_mirror_plot <- function(plot, filename, width, height, dpi, format) {
+  Cairo::Cairo(file = filename, units = "in", dpi = dpi, width = width,
+               height = height, type = format, bg = "white")
+  on.exit(grDevices::dev.off())
+  print(plot)
+}
 
-
-
-## to be done
-##mark some mz values
-##cutoff_relative or cutoff_absolute
-#' PerformMirrorPlotting
+#' Plot consensus MS/MS spectra against exported library matches
 #'
-#' @param mSet mSet
-#' @param cutoff_relative cutoff value for relative intensity
-#' @param ppm ppm of mz of msms fragment
-#' @param display_plot display mirror plot or not, TRUE or FALSE, default is FALSE
-#' @param width width of the image, default is 8
-#' @param height height of the image, default is 6
-#' @param dpi dpi value, default is 300
-#' @param interactive to make figure interactive, default is FALSE. TRUE or FALSE.
-#' @param format Character, output image format, e.g. "png" (default "png").
+#' @param mSet An mSet after [PerformResultsExport()] with `type = 0L`.
+#' @param cutoff_relative Minimum intensity as a percentage of each spectrum's base peak.
+#' @param ppm Fragment matching tolerance in ppm.
+#' @param display_plot Print plots on the current graphics device instead of saving files.
+#' @param width,height Output width and height in inches.
+#' @param dpi Output resolution in dots per inch.
+#' @param format Cairo output format, such as `"png"` or `"pdf"`.
+#' @param interactive Reserved for compatibility. Plots are static.
+#' @details The upper spectrum is the experimental consensus and the lower
+#'   spectrum is the library match. Diamonds indicate matching fragments.
+#'   Direct infusion plots use the one-based MS1 feature row and precursor
+#'   m/z without retention time. LC-DDA and LC-DIA plots include retention time.
+#'   Each usable library match is plotted in export order. Set `topN` in
+#'   [PerformResultsExport()] to limit the number of matches per feature.
+#' @return Invisibly, the names of files saved in the working directory, or
+#'   an empty character vector when displaying plots.
+#' @examples
+#' \dontrun{
+#' mSet <- PerformResultsExport(mSet, type = 0L, topN = 1L)
+#' PerformMirrorPlotting(mSet, ppm = 15)
+#' }
 #' @export
-#'
-PerformMirrorPlotting <- function(mSet = NULL, 
-                                  cutoff_relative = 5, 
+PerformMirrorPlotting <- function(mSet = NULL,
+                                  cutoff_relative = 5,
                                   ppm = 25,
                                   display_plot = FALSE,
-                                  width = 8, 
-                                  height = 6, 
+                                  width = 8,
+                                  height = 6,
                                   dpi = 300,
-                                  format = "png", 
+                                  format = "png",
                                   interactive = FALSE) {
-  # Retrieve the DBAnnoteRes list
-  dbAnnoteResList <- mSet@MSnResults[["DBAnnoteRes"]]
-  
-  if (is.null(dbAnnoteResList)) {
-    stop("Process mSet with PerformResultsExport function (if you want to plot mirror plot, set type as 0L).")
-  }
-  
-  # determine if all dbAnnoteResList is null
-  # Initialize a flag to track if any non-NULL is found
-  allNull <- TRUE
-  
-  # Loop through the list to check for non-NULL content
-  for (i in seq_along(dbAnnoteResList)) {
-    # Access the first element and then the MS2Pekas of each sublist
-    ms2Pekas <- dbAnnoteResList[[i]][[1]][["MS2Pekas"]]
-    
-    # Check if MS2Pekas is not NULL
-    if (!is.null(ms2Pekas)) {
-      allNull <- FALSE
-      #cat(sprintf("Non-NULL content found in sublist %d, stopping the check.\n", i))
-      break # Stop the loop if non-NULL is found
-    }
-  }
-  
-  # If allNull is TRUE, it means all sublists had NULL in MS2Pekas
-  if (allNull) {
-    stop("Process mSet with PerformResultsExport function with the type set as 0L, then run PerformMirrorPlotting).")
-  }
-  
-  # Iterate over each 'spec.top'
-  spec.top.list <- mSet@MSnResults[["Concensus_spec"]][[2]]
-  
-  for (i in seq_along(spec.top.list)) {
-    spec.top.m <- spec.top.list[[i]][[1]]
-    ##spec.top.m <- parse_ms2peaks(spec.top)
-    
-    # Check if there are corresponding 'spec.bottom' spectra
-    if (i <= length(dbAnnoteResList) && !is.null(dbAnnoteResList[[i]]) && length(dbAnnoteResList[[i]][[1]][["MS2Pekas"]]) != 0) {
-      
-      # Extract spec.bottom spectra
-      spec.bottom.list <- dbAnnoteResList[[i]][[1]][["MS2Pekas"]]
-      
-      ## for title and file name
-      if (mSet@MSnData[["acquisitionMode"]] == "DIA") {
-        mz <- mSet@MSnData[["peak_mtx"]][[mSet@MSnResults[["Concensus_spec"]][[1]][[i]]+1]][[1]]
-        rt <- mSet@MSnData[["peak_mtx"]][[mSet@MSnResults[["Concensus_spec"]][[1]][[i]]+1]][[4]]
-      }
-      if (mSet@MSnData[["acquisitionMode"]] == "DDA") {
-        mz = mean(mSet@MSnData[["peak_mtx"]][mSet@MSnResults[["Concensus_spec"]][[1]][[i]]+1,1], mSet@MSnData[["peak_mtx"]][mSet@MSnResults[["Concensus_spec"]][[1]][[i]]+1,2])
-        rt = mean(mSet@MSnData[["peak_mtx"]][mSet@MSnResults[["Concensus_spec"]][[1]][[i]]+1,3], mSet@MSnData[["peak_mtx"]][mSet@MSnResults[["Concensus_spec"]][[1]][[i]]+1,4])
-      }
-      
+  if (!methods::is(mSet, "mSet")) stop("Supply an mSet from PerformResultsExport().")
+  annotations <- mSet@MSnResults$DBAnnoteRes
+  consensus <- mSet@MSnResults$Concensus_spec
+  if (is.null(annotations))
+    stop("Run PerformResultsExport(mSet, type = 0L) before plotting.")
+  if (length(consensus) < 2L || length(consensus[[1]]) != length(consensus[[2]]) ||
+      length(annotations) != length(consensus[[1]]))
+    stop("Consensus spectra and exported annotations must correspond feature by feature.")
+  if (!is.numeric(cutoff_relative) || length(cutoff_relative) != 1L ||
+      !is.finite(cutoff_relative) || cutoff_relative < 0 || cutoff_relative > 100)
+    stop("cutoff_relative must be between 0 and 100.")
+  if (!is.numeric(ppm) || length(ppm) != 1L || !is.finite(ppm) || ppm < 0)
+    stop("ppm must be a non-negative number.")
 
-      # Loop through each spec.bottom
-      for (j in seq_along(spec.bottom.list)) {
-        spec.bottom <- spec.bottom.list[[j]]
-        
-        # Parse strings to numeric matrix
-        spec.bottom.m <- parse_ms2peaks(spec.bottom)
-        
-        # Perform mirror plotting
-        compound_name <- dbAnnoteResList[[i]][[1]][["Compounds"]][[j]]
-        score <- round(dbAnnoteResList[[i]][[1]][["Scores"]][[j]], 2)
-        database <- dbAnnoteResList[[i]][[1]][["Database"]][[j]]
-        title <- paste0(mz, "__", rt)
-        subtitle <- paste0(compound_name, "\n", score, "\n", database)
-        p1 <- MirrorPlotting(spec.top.m, 
-                             spec.bottom.m, 
-                             ppm = ppm,
-                             title= title, 
-                             subtitle = subtitle,
-                             cutoff_relative = cutoff_relative)
-        
-        # Construct the plot file name
-        plot_filename <- paste0(sub_dir, "/", as.character(paste0(mz, "__", rt)), "_", j, ".png")
-        
-        # Save the plot with Cairo
-        # ggsave(plot_filename, plot = last_plot(), width = width, height = height, dpi = dpi)
-        if(display_plot){
-          print(p1)
-        } else {
-          Cairo::Cairo(
-            file = paste0("mirrorplot_", mz, "_", rt, "_", dpi, "_", j, ".", format),
-            unit = "in", dpi = dpi, width = width, height = height, type = format, bg = "white")
-          print(p1)
-          dev.off()
-        }
+  peaks <- mSet@MSnData$peak_mtx
+  infusion <- !is.null(mSet@MSnData$dims_dda) || !is.null(mSet@MSnResults$dims_dda)
+  files <- character()
+  plotted <- 0L
+  for (i in seq_along(annotations)) {
+    if (!length(annotations[[i]])) next
+    hit <- annotations[[i]][[1L]]
+    if (!length(hit)) next
+    references <- hit[["MS2Peaks"]]
+    # Native annotation_export historically used this spelling.
+    if (is.null(references)) references <- hit[["MS2Pekas"]]
+    if (is.null(references) && length(hit$Scores))
+      stop("Library spectra are missing. Run PerformResultsExport(mSet, type = 0L).")
+    if (!length(references)) next
+
+    # The native consensus stores zero-based indices into the full MS1 table.
+    feature <- consensus[[1]][i] + 1L
+    if (infusion) {
+      mz <- sprintf("%.6f", peaks[feature, 1L])
+      title <- paste0("DI-MS/MS   |   Feature ", feature, "   |   m/z ", mz)
+      stem <- paste0("DI_feature", feature, "_mz", mz)
+    } else {
+      if (identical(mSet@MSnData$acquisitionMode, "DIA")) {
+        mz <- peaks[[feature]][[1L]]
+        rt <- peaks[[feature]][[4L]]
+      } else {
+        mz <- mean(as.numeric(peaks[feature, 1:2]))
+        rt <- mean(as.numeric(peaks[feature, 3:4]))
       }
+      title <- paste0(mz, "__", rt)
+      stem <- paste0(mz, "_", rt)
+    }
+    if (!length(consensus[[2]][[i]])) next
+    observed <- consensus[[2]][[i]][[1L]]
+    if (!length(observed)) next
+    for (j in seq_along(references)) {
+      reference <- parse_ms2peaks(references[[j]])
+      if (!any(reference[, 1] > 0 & reference[, 2] > 0)) next
+      subtitle <- paste0(hit$Compounds[j], "\n", hit$Database[j],
+                         "   |   Score ", sprintf("%.2f", hit$Scores[j]))
+      plot <- MirrorPlotting(observed, reference, ppm, title, subtitle, cutoff_relative)
+      if (infusion) {
+        plot <- plot +
+          labs(caption = paste0("Consensus above   |   Library below   |   Diamonds mark matches within ",
+                                ppm, " ppm")) +
+          theme(panel.grid.minor = element_blank(), plot.caption = element_text(hjust = 0))
+      }
+      if (display_plot) {
+        print(plot)
+      } else {
+        filename <- paste0("mirrorplot_", stem, "_", dpi, "_", j, ".", format)
+        .save_mirror_plot(plot, filename, width, height, dpi, format)
+        files <- c(files, filename)
+      }
+      plotted <- plotted + 1L
     }
   }
+  if (!plotted) warning("No matched library spectra available for mirror plotting.")
+  invisible(files)
 }
