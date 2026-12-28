@@ -345,6 +345,23 @@ List neutralLoss_matching(SqliteDriver &SQLiteObjNL,
 
 
 
+namespace {
+// A batch worker owns its connections, including when a query throws.
+class SearchLibrary final : public SqliteDriver {
+  bool enabled;
+public:
+  SearchLibrary(const string& path, const string& table, int mode, bool open = true)
+    : SqliteDriver(path, table, mode), enabled(open) {
+    if (enabled) create_connection(path);
+  }
+  SearchLibrary(const SearchLibrary&) = delete;
+  SearchLibrary& operator=(const SearchLibrary&) = delete;
+  ~SearchLibrary() {
+    if (enabled) disconnectDB();
+  }
+};
+}
+
 // [[Rcpp::export]]
 List SpectraSearching(List ConsensusRes, 
                       IntegerVector idxs,
@@ -360,20 +377,15 @@ List SpectraSearching(List ConsensusRes,
                       bool use_rt = false,
                       bool enableNL = false,
                       std::string NLdatabase_path = "",
-                      bool useEntropy = false) {
+                      bool useEntropy = false,
+                      bool direct_infusion = false) {
   // idxs are the indexs number of all consensus results (0,1,2,...)
   // ion mode, int: 0 is negative; 1 is positive.
   
   List SearchingRes(idxs.size());
   
-  SqliteDriver SQLiteObj(database_path, database_table, ion_mode);
-  SQLiteObj.create_connection(database_path);
-  
-  SqliteDriver SQLiteObjNL(NLdatabase_path, database_table, ion_mode);
-  
-  if(enableNL) {
-    SQLiteObjNL.create_connection(NLdatabase_path);
-  }
+  SearchLibrary SQLiteObj(database_path, database_table, ion_mode);
+  SearchLibrary SQLiteObjNL(NLdatabase_path, database_table, ion_mode, enableNL);
  
   IntegerVector ft_idxs = ConsensusRes[0];
   List all_Consensus_spec = ConsensusRes[1];
@@ -402,9 +414,8 @@ List SpectraSearching(List ConsensusRes,
       x = SQLiteObj.extractFMMS2_with_mzRange_entireDB(mz_min, mz_max);
     }
     
-    if(x == 0){
-      warning("Database searching failed for m/z = " + std::to_string(mz_min) + " !\n");
-    }
+    if(x == 0)
+      Rcpp::stop("Database search failed for m/z %f in '%s'", mz_min, database_path.c_str());
     vector<string> allMS2refs = SQLiteObj.getMS2PeaksVec();
     vector<string> allFormula = SQLiteObj.getFMs();
     vector<double> allPrecMZs = SQLiteObj.getPrecMZVec();
@@ -429,11 +440,18 @@ List SpectraSearching(List ConsensusRes,
     const double S34_S32_ratio = 0.04430646;
     // <2> calculate isotope ratio in original data [M+2]/[M] and [M+1]/[M]
     NumericVector exp_ratio_mp1, exp_ratio_mp2;
-    double exp_ratio_mp1_mean, exp_ratio_mp2_mean, tmp_val0 = 0, tmp_val1 = 0, tmp_val2 = 0;
-    for(int f=0; f<rt_ms1.size(); f++){ // file level
-      NumericVector all_rts = rt_ms1[f];
+    double exp_ratio_mp1_mean = 0, exp_ratio_mp2_mean = 0, tmp_val0 = 0, tmp_val1 = 0, tmp_val2 = 0;
+    const int files = direct_infusion ? scan_ms1.size() : rt_ms1.size();
+    for(int f=0; f<files; f++){ // file level
       List all_scans = scan_ms1[f];
-      IntegerVector idx_rts = whichTrue((all_rts > rt_min) & (all_rts < rt_max));
+      IntegerVector idx_rts;
+      if (direct_infusion) {
+        if (!all_scans.size()) continue;
+        idx_rts = seq(0, all_scans.size() - 1);
+      } else {
+        NumericVector all_rts = rt_ms1[f];
+        idx_rts = whichTrue((all_rts > rt_min) & (all_rts < rt_max));
+      }
       for(int ix : idx_rts){ // scan level
         NumericMatrix ms1_mtx = all_scans[ix];
         IntegerVector idx_nr = whichTrue(abs(ms1_mtx(_,0) - mz_med)/(mz_med) < ppm_ms1*1e-6); // centroid level
@@ -445,6 +463,10 @@ List SpectraSearching(List ConsensusRes,
           NumericVector ints_vec_iso_sub = ints_vec[idx_nr_iso];
           NumericVector ints_vec_iso2_sub = ints_vec[idx_nr_iso2];
           tmp_val0 = sum(ints_vec_sub)/idx_nr.size();
+          if (direct_infusion) {
+            if (!(tmp_val0 > 0)) continue;
+            tmp_val1 = tmp_val2 = 0;
+          }
           if(idx_nr_iso.size()>0){
             tmp_val1 = sum(ints_vec_iso_sub)/idx_nr_iso.size();
           }
@@ -584,6 +606,9 @@ List SpectraSearching(List ConsensusRes,
         msms_score = (sim_dot + matched_ratio)/2.0;
         if(use_rt){
           all_score = (msms_score + mz_score + rt_score + iso_score*0.5)/3.5*100;
+        } else if (direct_infusion && !exp_ratio_mp1.size()) {
+          // No measured MS1 precursor to support an isotope score.
+          all_score = (msms_score + mz_score)/2*100;
         } else {
           all_score = (msms_score + mz_score + iso_score*0.5)/2.5*100;
         }
@@ -642,11 +667,6 @@ List SpectraSearching(List ConsensusRes,
                                        Named("Neutral_loss") = neutral_loss_list);
     
     SearchingRes[i] = search_res_sub;
-  }
-  
-  SQLiteObj.disconnectDB();
-  if(enableNL){
-    SQLiteObjNL.disconnectDB();
   }
   
   return SearchingRes;

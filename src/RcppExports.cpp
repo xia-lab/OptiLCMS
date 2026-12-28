@@ -737,8 +737,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // SpectraSearching
-List SpectraSearching(List ConsensusRes, IntegerVector idxs, NumericMatrix peak_matrix, double ppm_ms1, double ppm_ms2, double rt_tol, List rt_ms1, List scan_ms1, int ion_mode, std::string database_path, std::string database_table, bool use_rt, bool enableNL, std::string NLdatabase_path, bool useEntropy);
-RcppExport SEXP _OptiLCMS_SpectraSearching(SEXP ConsensusResSEXP, SEXP idxsSEXP, SEXP peak_matrixSEXP, SEXP ppm_ms1SEXP, SEXP ppm_ms2SEXP, SEXP rt_tolSEXP, SEXP rt_ms1SEXP, SEXP scan_ms1SEXP, SEXP ion_modeSEXP, SEXP database_pathSEXP, SEXP database_tableSEXP, SEXP use_rtSEXP, SEXP enableNLSEXP, SEXP NLdatabase_pathSEXP, SEXP useEntropySEXP) {
+List SpectraSearching(List ConsensusRes, IntegerVector idxs, NumericMatrix peak_matrix, double ppm_ms1, double ppm_ms2, double rt_tol, List rt_ms1, List scan_ms1, int ion_mode, std::string database_path, std::string database_table, bool use_rt, bool enableNL, std::string NLdatabase_path, bool useEntropy, bool direct_infusion);
+RcppExport SEXP _OptiLCMS_SpectraSearching(SEXP ConsensusResSEXP, SEXP idxsSEXP, SEXP peak_matrixSEXP, SEXP ppm_ms1SEXP, SEXP ppm_ms2SEXP, SEXP rt_tolSEXP, SEXP rt_ms1SEXP, SEXP scan_ms1SEXP, SEXP ion_modeSEXP, SEXP database_pathSEXP, SEXP database_tableSEXP, SEXP use_rtSEXP, SEXP enableNLSEXP, SEXP NLdatabase_pathSEXP, SEXP useEntropySEXP, SEXP direct_infusionSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -757,7 +757,8 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< bool >::type enableNL(enableNLSEXP);
     Rcpp::traits::input_parameter< std::string >::type NLdatabase_path(NLdatabase_pathSEXP);
     Rcpp::traits::input_parameter< bool >::type useEntropy(useEntropySEXP);
-    rcpp_result_gen = Rcpp::wrap(SpectraSearching(ConsensusRes, idxs, peak_matrix, ppm_ms1, ppm_ms2, rt_tol, rt_ms1, scan_ms1, ion_mode, database_path, database_table, use_rt, enableNL, NLdatabase_path, useEntropy));
+    Rcpp::traits::input_parameter< bool >::type direct_infusion(direct_infusionSEXP);
+    rcpp_result_gen = Rcpp::wrap(SpectraSearching(ConsensusRes, idxs, peak_matrix, ppm_ms1, ppm_ms2, rt_tol, rt_ms1, scan_ms1, ion_mode, database_path, database_table, use_rt, enableNL, NLdatabase_path, useEntropy, direct_infusion));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -951,6 +952,7 @@ BEGIN_RCPP
 END_RCPP
 }
 
+RcppExport SEXP R_set_obiwarp(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP binYonX(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP binYonX_multi(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP breaks_on_nBins(SEXP, SEXP, SEXP, SEXP);
@@ -961,7 +963,6 @@ RcppExport SEXP getMZ(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP impute_with_linear_interpolation(SEXP, SEXP);
 RcppExport SEXP impute_with_linear_interpolation_base(SEXP, SEXP, SEXP);
 RcppExport SEXP massifquant(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
-RcppExport SEXP R_set_obiwarp(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 
 static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_DecoSpectra", (DL_FUNC) &_OptiLCMS_DecoSpectra, 9},
@@ -1010,7 +1011,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_lipidomics_map_inchikeys_cpp", (DL_FUNC) &_OptiLCMS_lipidomics_map_inchikeys_cpp, 3},
     {"_OptiLCMS_lipids_build_dot_buffer_cpp", (DL_FUNC) &_OptiLCMS_lipids_build_dot_buffer_cpp, 8},
     {"_OptiLCMS_R_mzClust_hclust_rcpp", (DL_FUNC) &_OptiLCMS_R_mzClust_hclust_rcpp, 5},
-    {"_OptiLCMS_SpectraSearching", (DL_FUNC) &_OptiLCMS_SpectraSearching, 15},
+    {"_OptiLCMS_SpectraSearching", (DL_FUNC) &_OptiLCMS_SpectraSearching, 16},
     {"_OptiLCMS_SpectraSearchingSingle", (DL_FUNC) &_OptiLCMS_SpectraSearchingSingle, 11},
     {"_OptiLCMS_SpectraSearchingBatch", (DL_FUNC) &_OptiLCMS_SpectraSearchingBatch, 11},
     {"_OptiLCMS_annotation_export", (DL_FUNC) &_OptiLCMS_annotation_export, 6},
@@ -1023,6 +1024,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_RectUnique", (DL_FUNC) &_OptiLCMS_RectUnique, 6},
     {"_OptiLCMS_continuousPtsAboveThreshold", (DL_FUNC) &_OptiLCMS_continuousPtsAboveThreshold, 5},
     {"_OptiLCMS_continuousPtsAboveThresholdIdx", (DL_FUNC) &_OptiLCMS_continuousPtsAboveThresholdIdx, 5},
+    {"R_set_obiwarp",                         (DL_FUNC) &R_set_obiwarp,                         18},
     {"binYonX",                               (DL_FUNC) &binYonX,                               14},
     {"binYonX_multi",                         (DL_FUNC) &binYonX_multi,                         14},
     {"breaks_on_nBins",                       (DL_FUNC) &breaks_on_nBins,                        4},
@@ -1033,7 +1035,6 @@ static const R_CallMethodDef CallEntries[] = {
     {"impute_with_linear_interpolation",      (DL_FUNC) &impute_with_linear_interpolation,       2},
     {"impute_with_linear_interpolation_base", (DL_FUNC) &impute_with_linear_interpolation_base,  3},
     {"massifquant",                           (DL_FUNC) &massifquant,                           14},
-    {"R_set_obiwarp",                         (DL_FUNC) &R_set_obiwarp,                         18},
     {NULL, NULL, 0}
 };
 
