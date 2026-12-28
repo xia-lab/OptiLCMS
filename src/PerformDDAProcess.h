@@ -2,6 +2,10 @@
 #define DDA_H
 
 #include <RcppArmadillo.h>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <utility>
 #include "dda_utilities.h"
 #include "hclust_ultrafast.h"
 #include "utilities.h"
@@ -110,30 +114,44 @@ private:
     if(showOutput){
       cout << scan_ms1.size()  << " MS1 scans and " << scan_ms2.size() << " MS2 scans have been included."<< endl;
     }
+    vector<pair<double, int>> precursor_mz_index;
+    precursor_mz_index.reserve(precursors_mzs.nrow());
+    for(int j = 0; j < precursors_mzs.nrow(); j++){
+      const double mz = precursors_mzs(j, 0);
+      if(std::isfinite(mz)){
+        precursor_mz_index.push_back(make_pair(mz, j));
+      }
+    }
+    sort(precursor_mz_index.begin(), precursor_mz_index.end());
+    auto appendMatchedPrecursors = [&](int peak_idx, int feature_idx){
+      const double min_mz = peak_matrix(peak_idx, 0);
+      const double max_mz = peak_matrix(peak_idx, 1);
+      const double min_rt = peak_matrix(peak_idx, 2);
+      const double max_rt = peak_matrix(peak_idx, 3);
+      const auto first = lower_bound(
+        precursor_mz_index.begin(), precursor_mz_index.end(),
+        make_pair(min_mz, numeric_limits<int>::min()));
+      const auto last = upper_bound(
+        precursor_mz_index.begin(), precursor_mz_index.end(),
+        make_pair(max_mz, numeric_limits<int>::max()));
+      vector<int> prec_idxs;
+      for(auto it = first; it != last; ++it){
+        const int scan_idx = it->second;
+        if(scanrt_ms2[scan_idx] > min_rt && scanrt_ms2[scan_idx] < max_rt){
+          prec_idxs.push_back(scan_idx);
+        }
+      }
+      sort(prec_idxs.begin(), prec_idxs.end());
+      if(!prec_idxs.empty()){
+        GroupList.push_back(prec_idxs);
+        featureIdxVec.push_back(feature_idx);
+      }
+    };
+
     if((peak_matrix.ncol() > 1) && (peak_matrix.nrow() >= 1)){
       // there are some targets for detection
-      double tf_rt_min, tf_rt_max, tf_mz_min, tf_mz_max;
-      vector<int> prec_idxs;
       for(int i = 0; i < peak_matrix.nrow(); i++){
-        tf_mz_min = peak_matrix(i,0);
-        tf_mz_max = peak_matrix(i,1);
-        tf_rt_min = peak_matrix(i,2);
-        tf_rt_max = peak_matrix(i,3);
-        prec_idxs.clear();
-        
-        NumericVector allMzs_vals = precursors_mzs(_,0);
-        for(int j = 0; j < allMzs_vals.size(); j++){
-          if((allMzs_vals[j] < tf_mz_min) || (allMzs_vals[j] > tf_mz_max)){
-            continue;
-          }
-          if((scanrt_ms2[j] > tf_rt_min) && (scanrt_ms2[j] < tf_rt_max)){
-            prec_idxs.push_back(j);
-          }
-        }
-        if(prec_idxs.size() > 0){
-          GroupList.push_back(prec_idxs);
-          featureIdxVec.push_back(i);
-        }
+        appendMatchedPrecursors(i, i);
       }
       
     } else if(scan_ms1.size() > 0){
@@ -153,53 +171,60 @@ private:
             rows2rm.push_back(j);
           }
         }
-        scan_ms1[i] = row_erase(tmpMtx, rows2rm);
+        if(rows2rm.size() > 0){
+          scan_ms1[i] = row_erase(tmpMtx, rows2rm);
+        }
       }
       
-      int sumMZ = 0;
-      for(int i=0; i < scan_ms1.size(); i++){
-        NumericMatrix tmpM = scan_ms1[i];
-        sumMZ = sumMZ + tmpM.nrow();
-      }
-      NumericVector allMzs(sumMZ);
-      int k = 0;
-      for(int i = 0; i <  scan_ms1.size(); i++){
-        NumericMatrix tmpM = scan_ms1[i];
-        for(int j =0; j < tmpM.nrow(); j++){
-          allMzs[k] = tmpM(j,0);
-          k++;
+      //cout << "allMzsx size --> " << allMzsx.size() << endl;
+      vector<pair<double, int>> ms1_mz_index;
+      vector<int> scan_seen(scan_ms1.size(), -1);
+      for(int scan_idx = 0; scan_idx < scan_ms1.size(); scan_idx++){
+        NumericMatrix scan = scan_ms1[scan_idx];
+        for(int peak_idx = 0; peak_idx < scan.nrow(); peak_idx++){
+          const double mz = scan(peak_idx, 0);
+          if(std::isfinite(mz) && mz > 1){
+            ms1_mz_index.push_back(make_pair(mz, scan_idx));
+          }
         }
+      }
+      sort(ms1_mz_index.begin(), ms1_mz_index.end());
+      NumericVector allMzs(ms1_mz_index.size());
+      for(size_t i = 0; i < ms1_mz_index.size(); i++){
+        allMzs[i] = ms1_mz_index[i].first;
       }
       if(showOutput){
         cout << ".";
       }
-      allMzs.sort();
-      allMzs = allMzs[allMzs > 1];//lowest m/z is 1
       List allMzsx = MSCentroidsGrouping(allMzs);
       if(showOutput){
         cout << ".";
       }
-      //cout << "allMzsx size --> " << allMzsx.size() << endl;
       List allRtsx;
-      NumericVector mzVals, tmpV, rtVals;
+      NumericVector mzVals, rtVals;
       double min_mz, max_mz, min_rt, max_rt;
       vector<double> rts;
       for(int i = 0; i < allMzsx.size(); i++){ //allMzsx.size()
-        //cout << "i --> " << i << endl;
         rts.clear();
         mzVals = allMzsx[i];
         min_mz = min(mzVals);
         max_mz = max(mzVals);
-        
-        for(int j = 0; j < scan_ms1.size(); j++){
-          NumericMatrix tmpM = scan_ms1[j];
-          tmpV = tmpM(_,0);
-          for(int t = 0; t < tmpV.size(); t++){
-            if ((tmpV[t] > min_mz) && (tmpV[t] < max_mz)){
-              rts.push_back(scanrt_ms1[j]);
-              break;
-            }
+        const auto first = upper_bound(
+          ms1_mz_index.begin(), ms1_mz_index.end(),
+          make_pair(min_mz, numeric_limits<int>::max()));
+        const auto last = lower_bound(
+          ms1_mz_index.begin(), ms1_mz_index.end(),
+          make_pair(max_mz, numeric_limits<int>::min()));
+        vector<int> matched_scans;
+        for(auto it = first; it != last; ++it){
+          if(scan_seen[it->second] != i){
+            scan_seen[it->second] = i;
+            matched_scans.push_back(it->second);
           }
+        }
+        sort(matched_scans.begin(), matched_scans.end());
+        for(int scan_idx : matched_scans){
+          rts.push_back(scanrt_ms1[scan_idx]);
         }
         allRtsx.push_back(rts);
       }
@@ -240,11 +265,11 @@ private:
         IntegerVector UniCls = unique(thisCls);
         int clsNum = UniCls.size();
         mzVals = allMzsx[f];
-        min_mz = min(mzVals) - min(rtVals)*ppm_ms2*1e-6;
-        max_mz = max(mzVals) + max(rtVals)*ppm_ms2*1e-6;
+        rtVals = allRtsx[f];
+        min_mz = min(mzVals) - min(mzVals)*ppm_ms2*1e-6;
+        max_mz = max(mzVals) + max(mzVals)*ppm_ms2*1e-6;
         
         if(clsNum == 1){
-          rtVals = allRtsx[f];
           min_rt = min(rtVals);
           max_rt = max(rtVals);
           mz_minVecs.push_back(min_mz);
@@ -278,27 +303,8 @@ private:
       if(showOutput){
         cout << peak_matrix.nrow() << " peaks have been detected." << endl;
       }
-      double tf_rt_min, tf_rt_max, tf_mz_min, tf_mz_max;
-      vector<int> prec_idxs;
       for(int i = 0; i < peak_matrix.nrow(); i++){
-        tf_mz_min = peak_matrix(i,0);
-        tf_mz_max = peak_matrix(i,1);
-        tf_rt_min = peak_matrix(i,2);
-        tf_rt_max = peak_matrix(i,3);
-        prec_idxs.clear();
-        NumericVector allMzs_vals = precursors_mzs(_,0);
-        for(int j = 0; j < allMzs_vals.size(); j++){
-          if((allMzs_vals[j] < tf_mz_min) || (allMzs_vals[j] > tf_mz_max)){
-            continue;
-          }
-          if((scanrt_ms2[j] > tf_rt_min) && (scanrt_ms2[j] < tf_rt_max)){
-            prec_idxs.push_back(j);
-          }
-        }
-        if(prec_idxs.size() > 0){
-          GroupList.push_back(prec_idxs);
-          featureIdxVec.push_back(i);
-        }
+        appendMatchedPrecursors(i, i);
       }
       
     } else {
@@ -427,27 +433,8 @@ private:
       if(showOutput){
         cout << peak_matrix.nrow() << " peaks from precursors have been detected." << endl;
       }
-      double tf_rt_min, tf_rt_max, tf_mz_min, tf_mz_max;
-      vector<int> prec_idxs;
       for(int i = 0; i < peak_matrix.nrow(); i++){
-        tf_mz_min = peak_matrix(i,0);
-        tf_mz_max = peak_matrix(i,1);
-        tf_rt_min = peak_matrix(i,2);
-        tf_rt_max = peak_matrix(i,3);
-        prec_idxs.clear();
-        NumericVector allMzs_vals = precursors_mzs(_,0);
-        for(int j = 0; j < allMzs_vals.size(); j++){
-          if((allMzs_vals[j] < tf_mz_min) || (allMzs_vals[j] > tf_mz_max)){
-            continue;
-          }
-          if((scanrt_ms2[j] > tf_rt_min) && (scanrt_ms2[j] < tf_rt_max)){
-            prec_idxs.push_back(j);
-          }
-        }
-        if(prec_idxs.size() > 0){
-          GroupList.push_back(prec_idxs);
-          featureIdxVec.push_back(i);
-        }
+        appendMatchedPrecursors(i, i);
       }
       
     }
