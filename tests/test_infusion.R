@@ -2,7 +2,7 @@ library(OptiLCMS)
 
 infusion_fixture <- function(scans) {
     x <- methods::new("mSet")
-    x@MSnData <- list(scan_ms1 = scans, fileNames = paste0(seq_along(scans), ".mzML"))
+    x@peakfilling$infusion_ms1 <- list(scan_ms1 = scans, fileNames = paste0(seq_along(scans), ".mzML"))
     x
 }
 
@@ -10,31 +10,37 @@ blank <- matrix(numeric(), 0L, 2L)
 single <- cbind(100, 1000)
 doublet <- cbind(c(100.0003, 100.0002, NA), c(500, 700, 300))
 x <- infusion_fixture(list(list(single, blank), list(blank), list(doublet)))
-groups <- data.frame(file = rev(x@MSnData$fileNames), group = c("B", "A", "A"))
+groups <- data.frame(file = rev(x@peakfilling$infusion_ms1$fileNames), group = c("B", "A", "A"))
 out <- PerformDIMSPeakProfiling(x, "KDE", groups = groups, minScans = 1)
-tab <- out@MSnData$peak_matrix
+tab <- out@peakfilling$peak_matrix
+filtered <- FormatInfusionFeatureTable(out, 1, 2)
+stopifnot(!length(out@MSnData), !length(filtered@MSnData),
+          identical(filtered@peakfilling$FeatureGroupTable, filtered@peakgrouping[[1]]),
+          identical(filtered@peakfilling$FeatureGroupTable$mzmed, filtered@peakfilling$peak_matrix$mzmed),
+          identical(rownames(filtered@peakfilling$FeatureGroupTable), rownames(filtered@peakfilling$peak_matrix)),
+          filtered@peakfilling$FeatureGroupTable$npeaks == 2L)
 # The closest centroid matches the first file. Its same-scan neighbor
 # stays in a separate row even though both fall inside the alignment ppm.
 stopifnot(identical(dim(tab), c(2L, 6L)), tab[1, 4] == 1000,
           all(is.na(tab[[5L]])), is.na(tab[2, 4]),
           identical(tab[[6L]], c(700, 500)),
-          nrow(FormatInfusionFeatureTable(out, 1, 2)@MSnData$peak_matrix) == 1L,
-          nrow(FormatInfusionFeatureTable(out, 1, 3)@MSnData$peak_matrix) == 0L)
+          nrow(FormatInfusionFeatureTable(out, 1, 2)@peakfilling$peak_matrix) == 1L,
+          nrow(FormatInfusionFeatureTable(out, 1, 3)@peakfilling$peak_matrix) == 0L)
 
 empty <- PerformDIMSPeakProfiling(x, "kde", noise = 2000)
-stopifnot(identical(dim(FormatInfusionFeatureTable(empty)@MSnData$peak_matrix), c(0L, 6L)),
+stopifnot(identical(dim(FormatInfusionFeatureTable(empty)@peakfilling$peak_matrix), c(0L, 6L)),
           inherits(try(PerformDIMSPeakProfiling(x, "invalid"), silent = TRUE), "try-error"),
           inherits(try(FormatInfusionFeatureTable(out, 2), silent = TRUE), "try-error"))
 
 # Separate equal-height ions must not act as one another's background.
 one <- infusion_fixture(list(list(cbind(c(100, 200, 300), rep(10000, 3)))))
-stopifnot(nrow(PerformDIMSPeakProfiling(one, "kde")@MSnData$peak_matrix) == 3L)
+stopifnot(nrow(PerformDIMSPeakProfiling(one, "kde")@peakfilling$peak_matrix) == 3L)
 
 # A replicated doublet inside a single alignment window must remain resolved.
 pair <- function(shift) lapply(c(-0.01, 0, 0.01), function(jitter)
     cbind(100 * (1 + (c(0, 6) + shift + jitter) * 1e-6), c(1000, 2000)))
 two <- infusion_fixture(list(pair(0), pair(0.2)))
-detect <- function(obj, ...) PerformDIMSPeakProfiling(obj, "KDE", ...)@MSnData
+detect <- function(obj, ...) PerformDIMSPeakProfiling(obj, "KDE", ...)@peakfilling
 resolved <- detect(two, bandwidth = 1)
 protected <- detect(two, bandwidth = 1, valleyRatio = 0)
 stopifnot(nrow(resolved$peak_matrix) == 2L,
@@ -102,7 +108,7 @@ replicates <- infusion_fixture(list(list(rbind(single, c(200, 5000)), blank,
 stopifnot(identical(detect(replicates)$peak_matrix[[4]], 1200),
           nrow(detect(replicates, minScanFraction = 1)$peak_matrix) == 0L)
 seg <- infusion_fixture(list(list(single, cbind(300, 600))))
-seg@MSnData$scan_windows <- list(rbind(c(50, 150), c(250, 350)))
+seg@peakfilling$infusion_ms1$scan_windows <- list(rbind(c(50, 150), c(250, 350)))
 stopifnot(nrow(detect(seg)$peak_matrix) == 2L,
           nrow(detect(seg, minScans = 2)$peak_matrix) == 0L)
 
@@ -110,7 +116,7 @@ stopifnot(nrow(detect(seg)$peak_matrix) == 2L,
 overlap <- infusion_fixture(list(list(
     cbind(c(100, 200, 210, 225), c(500, 600, 700, 800)),
     cbind(c(200, 225, 300), c(900, 1000, 1100)))))
-overlap@MSnData$scan_windows <- list(rbind(c(50, 225), c(200, 500)))
+overlap@peakfilling$infusion_ms1$scan_windows <- list(rbind(c(50, 225), c(200, 500)))
 z <- detect(overlap, overlap_method = "combine")$infusion_peaks[[1L]]
 stopifnot(identical(z$mz, c(100, 200, 225, 300)),
           identical(z$available, c(1, 2, 2, 1)),
@@ -140,17 +146,17 @@ mid <- profile()
 limits <- mid@params$infusion$effective_windows[[1]]
 stopifnot(identical(mid@params$infusion$overlap_method, "midpoint"),
           limits[1,2] < 202.5, limits[2,1] == 202.5,
-          identical(mid@MSnData$peak_matrix[[4]], c(600, 700, 1000, 1100, 1200)),
-          identical(profile(idx=2:1)@MSnData$peak_matrix, mid@MSnData$peak_matrix),
-          identical(profile(0.5)@MSnData$peak_matrix, mid@MSnData$peak_matrix),
-          identical(profile("lower")@MSnData$peak_matrix[[4]], lower[,2]),
-          identical(profile("upper")@MSnData$peak_matrix[[4]], upper[,2]),
-          identical(profile(1)@MSnData$peak_matrix, profile("lower")@MSnData$peak_matrix),
-          identical(profile(0)@MSnData$peak_matrix, profile("upper")@MSnData$peak_matrix),
-          identical(profile(0.1)@MSnData$peak_matrix[[4]], c(600, 8000, 1000, 1100, 1200)),
-          identical(profile("combine")@MSnData$peak_matrix[[4]], (lower[,2]+upper[,2])/2),
-          all(profile(cycles=3L)@MSnData$infusion_peaks[[1]]$available == 3),
-          all(profile(cycles=3L)@MSnData$infusion_peaks[[1]]$nscans == 3),
+          identical(mid@peakfilling$peak_matrix[[4]], c(600, 700, 1000, 1100, 1200)),
+          identical(profile(idx=2:1)@peakfilling$peak_matrix, mid@peakfilling$peak_matrix),
+          identical(profile(0.5)@peakfilling$peak_matrix, mid@peakfilling$peak_matrix),
+          identical(profile("lower")@peakfilling$peak_matrix[[4]], lower[,2]),
+          identical(profile("upper")@peakfilling$peak_matrix[[4]], upper[,2]),
+          identical(profile(1)@peakfilling$peak_matrix, profile("lower")@peakfilling$peak_matrix),
+          identical(profile(0)@peakfilling$peak_matrix, profile("upper")@peakfilling$peak_matrix),
+          identical(profile(0.1)@peakfilling$peak_matrix[[4]], c(600, 8000, 1000, 1100, 1200)),
+          identical(profile("combine")@peakfilling$peak_matrix[[4]], (lower[,2]+upper[,2])/2),
+          all(profile(cycles=3L)@peakfilling$infusion_peaks[[1]]$available == 3),
+          all(profile(cycles=3L)@peakfilling$infusion_peaks[[1]]$nscans == 3),
           identical(detect(overlap, scan_windows = "full")$peak_matrix$mzmed, c(200, 225)))
 
 # No fallback to the brighter, unassigned scan when the owner is weak.
@@ -166,17 +172,17 @@ for (invalid in list("invalid", c(0, 10), matrix(c(2, 1), 1L), matrix(c(1, Inf),
 broad <- rbind(c(71, 1000), c(167, 2400), c(70, 990), c(168, 2450))
 observations <- lapply(1:4, function(i) cbind(c(broad[i,1], 500, 700, broad[i,2]), i * 1000))
 repeated <- infusion_fixture(list(observations))
-repeated@MSnData$scan_windows <- list(broad)
+repeated@peakfilling$infusion_ms1$scan_windows <- list(broad)
 auto <- detect(repeated, noise = 100)
 stopifnot(identical(auto$peak_matrix[[4]][match(c(500, 700), auto$peak_matrix$mzmed)],
                     c(2000, 3000)))
-repeated@MSnData$window_extrema <- TRUE
+repeated@peakfilling$infusion_ms1$window_extrema <- TRUE
 stopifnot(identical(detect(repeated, noise = 100)$peak_matrix, auto$peak_matrix))
-repeated@MSnData$scan_windows <- list(rbind(c(70, 1000), c(71, 2500), c(72, 980), c(70, 2400)))
+repeated@peakfilling$infusion_ms1$scan_windows <- list(rbind(c(70, 1000), c(71, 2500), c(72, 980), c(70, 2400)))
 stopifnot(is.null(detect(repeated)$infusion_qc[[1]]$effective_windows))
 
 # Nested windows share the middle of the spectrum, not the whole scan.
-overlap@MSnData$scan_windows <- list(rbind(c(50, 500), c(200, 300)))
+overlap@peakfilling$infusion_ms1$scan_windows <- list(rbind(c(50, 500), c(200, 300)))
 warned <- FALSE
 z <- withCallingHandlers(detect(overlap, minScans = 1, minScanFraction = 1),
     warning = function(w) {
@@ -193,7 +199,7 @@ if (requireNamespace("MassSpecWavelet", quietly = TRUE)) {
     wave <- infusion_fixture(list(list(cbind(1:512, y), cbind(1:512, 5*y))))
     wave_peak <- function(method) {
         tab <- PerformDIMSPeakProfiling(wave, "cwt", scan_windows = rbind(c(1,280), c(240,512)),
-                                        overlap_method = method)@MSnData$peak_matrix
+                                        overlap_method = method)@peakfilling$peak_matrix
         tab[[4]][which.min(abs(tab$mzmed - 256))]
     }
     stopifnot(isTRUE(all.equal(wave_peak("upper") / wave_peak("midpoint"), 5)))
@@ -202,7 +208,7 @@ if (requireNamespace("MassSpecWavelet", quietly = TRUE)) {
 # The FIA integration clock must follow only scans assigned to this mass.
 trace <- c(200, 200, 1200, 2200, 1200, 2200, 200, 200, 200, 200)
 alternating <- infusion_fixture(list(lapply(trace, function(h) cbind(201, h))))
-alternating@MSnData$scanrts_ms1 <- list(0:9)
+alternating@peakfilling$infusion_ms1$scanrts_ms1 <- list(0:9)
 area <- function(method) detect(alternating, mode = "FIA", noise = 100, scan_windows = bands,
                                 overlap_method = method)$infusion_peaks[[1]]
 stopifnot(area("midpoint")$into == 4000, area("upper")$into == 8000,
@@ -212,15 +218,19 @@ stopifnot(area("midpoint")$into == 4000, area("upper")$into == 8000,
 fia <- infusion_fixture(list(lapply(c(200, 1200, 1200, 200, 200),
                                    function(y) cbind(100, y))))
 stopifnot(inherits(try(detect(fia, mode = "FIA"), silent = TRUE), "try-error"))
-fia@MSnData$scanrts_ms1 <- list(c(0, 1, 3, 4, 6))
-event <- detect(fia, mode = "FIA", noise = 100)$infusion_peaks[[1]]
+fia@peakfilling$infusion_ms1$scanrts_ms1 <- list(c(0, 1, 3, 4, 6))
+fia_result <- detect(fia, mode = "FIA", noise = 100)
+event <- fia_result$infusion_peaks[[1]]
+stopifnot(fia_result$FeatureGroupTable$rtmed == event$rt,
+          fia_result$FeatureGroupTable$rtmin == event$rtmin,
+          fia_result$FeatureGroupTable$rtmax == event$rtmax)
 stopifnot(event$into == 3000, event$rtmin == 1, event$rtmax == 3,
           event$nscans == 2, event$maxo == 1000, nrow(event) == 1L)
 
 # A proposed mass split cannot break a valid FIA event into two
 # single-scan fragments. Quantify the unsplit area on the original times.
 drift <- trace_fixture(c(0, 0, 4, 0, 0), c(0, 1200, 1200, 0, 0))
-drift@MSnData$scanrts_ms1 <- list(c(0, 1, 3, 4, 6))
+drift@peakfilling$infusion_ms1$scanrts_ms1 <- list(c(0, 1, 3, 4, 6))
 event <- detect(drift, mode = "FIA", bandwidth = 1, noise = 100)
 stopifnot(event$infusion_qc[[1]]$rejected == 1L, identical(event$peak_matrix[[4]], 3600))
 
@@ -230,7 +240,7 @@ traces <- cbind(c(0, 900, 900, 0, 0, 700, 700, 700, 0),
                 c(0, 800, 800, 0, 0, 400, 400, 0, 0))
 events <- infusion_fixture(list(lapply(seq_len(nrow(traces)), function(i)
     cbind(c(100, 200), traces[i, ]))))
-events@MSnData$scanrts_ms1 <- list(0:8)
+events@peakfilling$infusion_ms1$scanrts_ms1 <- list(0:8)
 peaks <- detect(events, mode = "FIA", noise = 100)$infusion_peaks[[1]]
 stopifnot(identical(peaks$into, c(2100, 1600)), identical(peaks$rt, c(5, 1)),
           identical(peaks$nscans, c(3, 2)))
@@ -249,8 +259,8 @@ stopifnot(fit$adaptive, fit$cutoff < 10, fit$retained == 61L)
 # Adding a dense, disjoint window must not change the cross-scan
 # background, estimated tolerance or smoothing bandwidth.
 augmented <- many
-augmented@MSnData$scan_ms1[[1]][[4]] <- cbind(400 * exp((1:4000) * 20e-6), 1000)
-augmented@MSnData$scan_windows <- list(rbind(matrix(rep(c(90, 170), 3), ncol = 2,
+augmented@peakfilling$infusion_ms1$scan_ms1[[1]][[4]] <- cbind(400 * exp((1:4000) * 20e-6), 1000)
+augmented@peakfilling$infusion_ms1$scan_windows <- list(rbind(matrix(rep(c(90, 170), 3), ncol = 2,
                                                   byrow = TRUE), c(399, 450)))
 aug <- detect(augmented, noise = 100)$infusion_qc[[1]]
 for (field in c("adaptive", "cutoff", "rate", "bandwidth", "near_pairs", "background_pairs"))
@@ -270,7 +280,7 @@ local({
 if (requireNamespace("MassSpecWavelet", quietly = TRUE)) {
     profile <- cbind(seq_len(512), 1000 * dnorm(seq_len(512), 256, 2))
     x <- infusion_fixture(list(list(profile, blank)))
-    tab <- PerformDIMSPeakProfiling(x)@MSnData$peak_matrix
+    tab <- PerformDIMSPeakProfiling(x)@peakfilling$peak_matrix
     stopifnot(any(abs(tab$mzmed - 256) <= 1), all(is.finite(tab[[4L]])))
 }
 
@@ -283,7 +293,7 @@ local({
     obj <- infusion_fixture(list(list(cbind(c(100, 200, 225), c(500, 600, 800)),
                                        cbind(c(200, 225, 300), c(3000, 1000, 1100))),
                                    list(blank, single, single)))
-    obj@MSnData$scan_windows <- list(rbind(c(50, 225), c(200 + 1e-12, 500)), NULL)
+    obj@peakfilling$infusion_ms1$scan_windows <- list(rbind(c(50, 225), c(200 + 1e-12, 500)), NULL)
     w <- PlotInfusionScanWindows(obj)
     stopifnot(nrow(w) == 5L, abs(w$overlap_previous[2] - 25) < 1e-9,
               is.na(w$overlap_previous[3]), w$source[3] == "missing",
