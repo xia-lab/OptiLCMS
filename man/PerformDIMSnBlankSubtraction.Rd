@@ -2,9 +2,17 @@
 % Please edit documentation in R/MSn_DIMS.R
 \name{PerformDIMSnBlankSubtraction}
 \alias{PerformDIMSnBlankSubtraction}
-\title{Subtract blank fragments from direct infusion DDA spectra}
+\title{Filter blank-associated direct infusion DDA spectra}
 \usage{
-PerformDIMSnBlankSubtraction(mSet, blanks = NULL, ppm2 = 15, scale = 1)
+PerformDIMSnBlankSubtraction(
+  mSet,
+  blanks = NULL,
+  ppm2 = 15,
+  scale = 1,
+  method = c("fragment", "precursor", "ratio", "hybrid", "none"),
+  blank_fraction = 0.5,
+  sample_blank_ratio = 3
+)
 }
 \arguments{
 \item{mSet}{An mSet returned by \code{\link[=PerformDIMSnImport]{PerformDIMSnImport()}}.}
@@ -18,23 +26,57 @@ specified at import always count as blanks.}
 
 \item{ppm2}{Positive fragment mass tolerance in ppm.}
 
-\item{scale}{Nonnegative multiplier for the median blank intensity.}
+\item{scale}{Nonnegative multiplier for the median blank fragment intensity.}
+
+\item{method}{One of \code{"fragment"} (default), \code{"precursor"}, \code{"ratio"},
+\code{"hybrid"} or \code{"none"}.}
+
+\item{blank_fraction}{Minimum fraction of all blank files with a matched
+MS2 spectrum for the precursor, from 0 to 1. Used by \code{"precursor"} and
+\code{"hybrid"}. Zero requires at least one detection.}
+
+\item{sample_blank_ratio}{Positive minimum sample-to-blank precursor
+intensity ratio to retain a sample spectrum in \code{"ratio"} mode.}
 }
 \value{
-An mSet with corrected spectra and selections in \code{MSnResults$dims_dda}.
-Blank files do not contribute to consensus spectra or isotope scoring.
+An mSet with filtered spectra, selections and settings in
+\code{MSnResults$dims_dda}. Its \code{summary} data frame records the decision,
+blank MS2 frequency, applicable ratios and fragment counts for each
+input sample spectrum. If all are removed, inspect the summary and
+adjust filtering before generating consensus spectra.
 }
 \description{
-Subtract blank fragments from direct infusion DDA spectra
+Filter blank-associated direct infusion DDA spectra
 }
 \details{
-Each sample fragment is corrected using raw intensities from blanks
-with a DDA spectrum for the same precursor feature. Missing fragments in
-those spectra contribute zero. A blank fragment is assigned to the nearest
-sample fragment within tolerance. Nonpositive residuals and empty spectra
-are discarded. This assumes comparable intensity scales across acquisitions.
-With no corresponding blank spectrum the sample spectrum is unchanged.
-The original imported spectra and MS1 feature table are preserved.
+\itemize{
+\item \code{"fragment"} subtracts the scaled median blank intensity for each
+fragment. Only blank spectra for the same precursor contribute. A blank
+fragment is assigned to the nearest sample fragment within \code{ppm2}.
+Missing fragments count as zero. Nonpositive residuals and empty
+spectra are discarded.
+\item \code{"precursor"} excludes a feature from all sample spectra if its blank
+MS2 detection frequency reaches \code{blank_fraction}.
+\item \code{"ratio"} divides each sample precursor intensity by the median of
+positive blank precursor intensities for that feature. Paired imports
+use the MS1 profile, including blank detections without MS2. With
+\code{targetFeatures} or additional \code{blank_files}, both sides use the DDA
+precursor intensity of the representative scan. Matched sample and
+blank scans must report positive precursor intensities in this case.
+\item \code{"hybrid"} applies \code{"precursor"} first and then \code{"fragment"} to survivors.
+\item \code{"none"} passes the sample spectra through unchanged.
+}
+
+All methods exclude blank files from consensus and isotope scoring.
+Without applicable blank evidence a spectrum is retained unchanged.
+Intensity comparisons assume comparable acquisition scales. The original
+imported spectra and MS1 feature table are preserved on repeated calls.
+}
+\examples{
+\dontrun{
+mSet <- PerformDIMSnBlankSubtraction(mSet, method = "hybrid", blank_fraction = 0.5)
+table(mSet@MSnResults$dims_dda$summary$decision)
+}
 }
 \seealso{
 \code{\link[=PerformSpectrumConsenus]{PerformSpectrumConsenus()}}

@@ -2,13 +2,15 @@ library(OptiLCMS)
 
 # Big-endian float pairs. MS1 has m/z 90, 100, 101.003 and 120.
 # Scans 3 and 4 select 100. Scan 4 has the higher fragment TIC.
-make_dda <- function(polarity = "+", precursor = 100, ms2 = TRUE, survey = TRUE) {
+make_dda <- function(polarity = "+", precursor = 100, ms2 = TRUE, survey = TRUE,
+                     intensity = NULL) {
     path <- tempfile(fileext = ".mzXML")
     scan <- function(i, level, values) {
         paste0('<scan num="', i, '" msLevel="', level, '" peaksCount="',
                if (level == 1) 4 else 2, '" polarity="', polarity,
                '" centroided="1" retentionTime="PT', i, 'S">',
-               if (level == 2) paste0('<precursorMz', if (survey) ' precursorScanNum="2"', '>',
+               if (level == 2) paste0('<precursorMz', if (survey) ' precursorScanNum="2"',
+                                       if (!is.null(intensity)) paste0(' precursorIntensity="', intensity, '"'), '>',
                                        precursor, '</precursorMz>'),
                '<peaks precision="32" byteOrder="network" pairOrder="m/z-int">',
                values, '</peaks></scan>')
@@ -116,6 +118,66 @@ stopifnot(!length(reprofiled@MSnData), is.null(reprofiled@MSnResults$Concensus_s
 multiple <- OptiLCMS:::.dims_subtract_fragments(cbind(50, 100),
     list(cbind(50, 10), cbind(50, 30), cbind(50, 1000)), 15, 1)
 stopifnot(multiple[1,2] == 70)
+
+# Frequency uses every blank file in the denominator. Only the shared
+# precursor is removed, including exactly at the configured threshold.
+batch <- PerformDIMSnImport(ms2_files = c(make_dda(intensity = 300),
+                                          make_dda(intensity = 250),
+                                          make_dda(precursor = 120)),
+                           blank_files = c(make_dda(intensity = 90), make_dda(intensity = 110),
+                                           make_dda(precursor = 95), make_dda(precursor = 95)),
+                           targetFeatures = c(120, 100))
+batch@MSnData$dims_dda$spectra[[4]] <- batch@MSnData$dims_dda$spectra[[5]] <-
+    cbind(c(50, 75), c(30, 60))
+filter_batch <- function(method, ...) {
+    PerformDIMSnBlankSubtraction(batch, method = method, ...)@MSnResults$dims_dda
+}
+passed <- filter_batch("none")
+removed <- filter_batch("precursor")
+hybrid <- filter_batch("hybrid", blank_fraction = 0.75)
+ratio <- filter_batch("ratio")
+stopifnot(identical(passed$spectra, batch@MSnData$dims_dda$spectra[1:3]),
+          identical(passed$blanks, 4:7),
+          identical(removed$summary$blank_fraction, c(0.5, 0.5, 0)),
+          identical(removed$selections$sample, 3L),
+          identical(removed$spectra, filter_batch("hybrid")$spectra),
+          identical(removed$spectra, filter_batch("precursor", blank_fraction = 0)$spectra),
+          identical(passed$spectra, filter_batch("precursor", blank_fraction = 1)$spectra),
+          identical(hybrid$spectra, filter_batch("fragment")$spectra),
+          identical(hybrid$summary$fragments_after, c(1L, 1L, 2L)),
+          hybrid$spectra[[1]][1,2] == 70,
+          identical(ratio$summary$ratio, c(3, 2.5, NA_real_)),
+          identical(ratio$selections$sample, c(1L, 3L)),
+          identical(ratio$spectra, passed$spectra[c(1, 3)]),
+          identical(ratio$intensity_source, "DDA precursor"),
+          identical(passed$spectra, filter_batch("ratio", sample_blank_ratio = 2)$spectra))
+
+# Paired ratios use profiled precursor abundances even if the blank DDA
+# scan selected another feature. Changing methods always starts from raw.
+paired_ms1 <- grouped
+paired_ms1@peakfilling$peak_matrix[2, 4:5] <- c(30, 10)
+paired_imp <- PerformDIMSnImport(paired_ms1, c(files[1], make_dda(precursor = 120)))
+paired_ratio <- PerformDIMSnBlankSubtraction(paired_imp, method = "ratio")
+stopifnot(paired_ratio@MSnResults$dims_dda$summary$ratio == 3,
+          paired_ratio@MSnResults$dims_dda$summary$blank_count == 0,
+          identical(paired_ratio@peakfilling, paired_ms1@peakfilling),
+          identical(PerformDIMSnBlankSubtraction(imported, method = "fragment"), corrected))
+empty <- suppressWarnings(PerformDIMSnBlankSubtraction(corrected, method = "precursor"))
+stopifnot(!length(empty@MSnResults$dims_dda$spectra),
+          empty@MSnResults$dims_dda$summary$decision == "precursor",
+          inherits(try(PerformSpectrumConsenus(empty), silent = TRUE), "try-error"),
+          identical(PerformDIMSnBlankSubtraction(empty), corrected),
+          identical(empty@MSnData, imported@MSnData),
+          inherits(try(PerformDIMSnBlankSubtraction(unpaired, blanks = 2, method = "ratio"),
+                       silent = TRUE), "try-error"))
+for (method in c("none", "fragment", "precursor", "hybrid", "ratio"))
+    stopifnot(identical(PerformDIMSnBlankSubtraction(unpaired, method = method)@MSnResults$dims_dda$spectra,
+                        unpaired@MSnData$dims_dda$spectra))
+for (args in list(list(method = "unknown"), list(blank_fraction = -1), list(blank_fraction = 1.1),
+                  list(sample_blank_ratio = 0), list(sample_blank_ratio = NA_real_)))
+    stopifnot(inherits(try(do.call(PerformDIMSnBlankSubtraction, c(list(batch), args)),
+                           silent = TRUE), "try-error"))
+
 for (stage in list(profile, imported, corrected))
     stopifnot(grepl("PerformSpectrumConsenus", try(PerformDBSearchingBatch(stage), silent = TRUE)))
 

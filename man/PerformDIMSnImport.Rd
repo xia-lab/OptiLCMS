@@ -36,7 +36,9 @@ four-column matrices use the first two columns as m/z bounds.}
 }
 \value{
 An mSet with representative spectra, one-based scan and feature
-indices, paths and available MS1 scans in \code{MSnData$dims_dda}.
+indices, paths and available MS1 scans in \code{MSnData$dims_dda}. Its
+\code{precursor_intensity} vector stores the DDA precursor intensity for
+each selection, when reported by the acquisition file.
 \code{MSnData$peak_mtx} holds the precursor masses in target row order.
 }
 \description{

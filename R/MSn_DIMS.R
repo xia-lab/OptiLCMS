@@ -162,6 +162,9 @@
     if (!length(use)) return(result)
     result$map <- data.frame(feature = rows[keep[use]], sample = sample,
                              scan = idx[use], precursor = mz[keep[use]], tic = tic[use])
+    # Keep the precursor measurement separate from the MS2 fragment TIC.
+    result$precursor_intensity <- if (is.null(h$precursorIntensity))
+        rep(NA_real_, length(use)) else h$precursorIntensity[idx[use]]
     result$spectra <- spectra[use]
     result
 }
@@ -194,7 +197,9 @@
 #'   represents each feature in each file.
 #'   All subsequent stages use the imported data in memory.
 #' @return An mSet with representative spectra, one-based scan and feature
-#'   indices, paths and available MS1 scans in `MSnData$dims_dda`.
+#'   indices, paths and available MS1 scans in `MSnData$dims_dda`. Its
+#'   `precursor_intensity` vector stores the DDA precursor intensity for
+#'   each selection, when reported by the acquisition file.
 #'   `MSnData$peak_mtx` holds the precursor masses in target row order.
 #' @examples
 #' \dontrun{
@@ -257,6 +262,7 @@ PerformDIMSnImport <- function(mSet = NULL, ms2_files = NULL, ppm1 = 5, blank_fi
     if (is.null(map))
         stop("No usable DDA spectra matched detected DI-MS features within ppm1.")
     spectra <- do.call(c, lapply(jobs, "[[", "spectra"))
+    precursor_intensity <- unlist(lapply(jobs, "[[", "precursor_intensity"), use.names = FALSE)
     blank <- grepl("(^|[^[:alpha:]])blank([^[:alpha:]]|$)", basename(paths),
                    ignore.case = TRUE)
     blank[which(toupper(targets$groups) == "BLANK")] <- TRUE
@@ -264,6 +270,7 @@ PerformDIMSnImport <- function(mSet = NULL, ms2_files = NULL, ppm1 = 5, blank_fi
     mSet@MSnData$ion_mode <- as.integer(polarity)
     mSet@MSnData$peak_mtx <- targets$peaks
     mSet@MSnData$dims_dda <- list(files = paths, selections = map, spectra = spectra,
+                                  precursor_intensity = precursor_intensity,
                                   scans = lapply(jobs[seq_len(n)], "[[", "scans"),
                                   blanks = which(blank), ppm1 = ppm1, independent = independent)
     mSet@MSnResults[c("dims_dda", "DecRes", "Concensus_spec", "DBMatchRes", "DBAnnoteRes")] <- NULL
@@ -287,7 +294,41 @@ PerformDIMSnImport <- function(mSet = NULL, ms2_files = NULL, ppm1 = 5, blank_fi
     x[x[,2] > 0, , drop = FALSE]
 }
 
-#' Subtract blank fragments from direct infusion DDA spectra
+# Compare measurements on one intensity scale. A paired MS1 blank can
+# quantify a precursor even when DDA did not select it for fragmentation.
+.dims_blank_ratio <- function(mSet, samples, blanks) {
+    raw <- mSet@MSnData$dims_dda
+    map <- raw$selections
+    features <- map$feature[samples]
+    if (!isTRUE(raw$independent) && length(raw$files) == length(raw$scans)) {
+        area <- .dims_dda_targets(mSet)$area
+        intensity <- area[cbind(features, map$sample[samples])]
+        ids <- unique(features)
+        background <- vapply(ids, function(id) {
+            x <- area[id, blanks]
+            stats::median(x[is.finite(x) & x > 0])
+        }, numeric(1))
+        blank <- background[match(features, ids)]
+        source <- "MS1 profile"
+    } else {
+        # Independent targets have no sample correspondence. Additional
+        # blank files also lack profile columns, so use DDA for both sides.
+        b <- which(map$sample %in% blanks & map$feature %in% features)
+        values <- raw$precursor_intensity
+        required <- c(b, samples[features %in% map$feature[b]])
+        if (is.null(values)) values <- rep(NA_real_, nrow(map))
+        if (any(!is.finite(values[required]) | values[required] <= 0))
+            stop("Ratio filtering needs positive DDA precursor intensities for matched ",
+                 "samples and blanks. Re-import with PerformDIMSnImport() or use another method.")
+        intensity <- values[samples]
+        background <- vapply(split(values[b], map$feature[b]), stats::median, numeric(1))
+        blank <- unname(background[as.character(features)])
+        source <- "DDA precursor"
+    }
+    list(sample = intensity, blank = blank, ratio = intensity / blank, source = source)
+}
+
+#' Filter blank-associated direct infusion DDA spectra
 #'
 #' @param mSet An mSet returned by [PerformDIMSnImport()].
 #' @param blanks Optional one-based indices, unique base names, or logical mask
@@ -297,24 +338,60 @@ PerformDIMSnImport <- function(mSet = NULL, ms2_files = NULL, ppm1 = 5, blank_fi
 #'   Use integer(0) to disable automatic recognition. Additional blank files
 #'   specified at import always count as blanks.
 #' @param ppm2 Positive fragment mass tolerance in ppm.
-#' @param scale Nonnegative multiplier for the median blank intensity.
-#' @details Each sample fragment is corrected using raw intensities from blanks
-#'   with a DDA spectrum for the same precursor feature. Missing fragments in
-#'   those spectra contribute zero. A blank fragment is assigned to the nearest
-#'   sample fragment within tolerance. Nonpositive residuals and empty spectra
-#'   are discarded. This assumes comparable intensity scales across acquisitions.
-#'   With no corresponding blank spectrum the sample spectrum is unchanged.
-#'   The original imported spectra and MS1 feature table are preserved.
-#' @return An mSet with corrected spectra and selections in `MSnResults$dims_dda`.
-#'   Blank files do not contribute to consensus spectra or isotope scoring.
+#' @param scale Nonnegative multiplier for the median blank fragment intensity.
+#' @param method One of `"fragment"` (default), `"precursor"`, `"ratio"`,
+#'   `"hybrid"` or `"none"`.
+#' @param blank_fraction Minimum fraction of all blank files with a matched
+#'   MS2 spectrum for the precursor, from 0 to 1. Used by `"precursor"` and
+#'   `"hybrid"`. Zero requires at least one detection.
+#' @param sample_blank_ratio Positive minimum sample-to-blank precursor
+#'   intensity ratio to retain a sample spectrum in `"ratio"` mode.
+#' @details
+#' * `"fragment"` subtracts the scaled median blank intensity for each
+#'   fragment. Only blank spectra for the same precursor contribute. A blank
+#'   fragment is assigned to the nearest sample fragment within `ppm2`.
+#'   Missing fragments count as zero. Nonpositive residuals and empty
+#'   spectra are discarded.
+#' * `"precursor"` excludes a feature from all sample spectra if its blank
+#'   MS2 detection frequency reaches `blank_fraction`.
+#' * `"ratio"` divides each sample precursor intensity by the median of
+#'   positive blank precursor intensities for that feature. Paired imports
+#'   use the MS1 profile, including blank detections without MS2. With
+#'   `targetFeatures` or additional `blank_files`, both sides use the DDA
+#'   precursor intensity of the representative scan. Matched sample and
+#'   blank scans must report positive precursor intensities in this case.
+#' * `"hybrid"` applies `"precursor"` first and then `"fragment"` to survivors.
+#' * `"none"` passes the sample spectra through unchanged.
+#'
+#' All methods exclude blank files from consensus and isotope scoring.
+#' Without applicable blank evidence a spectrum is retained unchanged.
+#' Intensity comparisons assume comparable acquisition scales. The original
+#' imported spectra and MS1 feature table are preserved on repeated calls.
+#' @return An mSet with filtered spectra, selections and settings in
+#'   `MSnResults$dims_dda`. Its `summary` data frame records the decision,
+#'   blank MS2 frequency, applicable ratios and fragment counts for each
+#'   input sample spectrum. If all are removed, inspect the summary and
+#'   adjust filtering before generating consensus spectra.
+#' @examples
+#' \dontrun{
+#' mSet <- PerformDIMSnBlankSubtraction(mSet, method = "hybrid", blank_fraction = 0.5)
+#' table(mSet@MSnResults$dims_dda$summary$decision)
+#' }
 #' @seealso [PerformSpectrumConsenus()]
 #' @export
-PerformDIMSnBlankSubtraction <- function(mSet, blanks = NULL, ppm2 = 15, scale = 1) {
+PerformDIMSnBlankSubtraction <- function(mSet, blanks = NULL, ppm2 = 15, scale = 1,
+                                         method = c("fragment", "precursor", "ratio", "hybrid", "none"),
+                                         blank_fraction = 0.5, sample_blank_ratio = 3) {
     raw <- mSet@MSnData$dims_dda
     if (is.null(raw)) stop("Run PerformDIMSnImport() first.")
     .infusion_number(ppm2, "ppm2")
     if (!ppm2) stop("ppm2 must be positive.")
     .infusion_number(scale, "scale")
+    method <- match.arg(method)
+    .infusion_number(blank_fraction, "blank_fraction")
+    if (blank_fraction > 1) stop("blank_fraction must be between 0 and 1.")
+    .infusion_number(sample_blank_ratio, "sample_blank_ratio")
+    if (!sample_blank_ratio) stop("sample_blank_ratio must be positive.")
     n <- length(raw$scans)
     if (is.null(blanks)) blanks <- raw$blanks[raw$blanks <= n]
     if (is.logical(blanks)) {
@@ -334,15 +411,43 @@ PerformDIMSnBlankSubtraction <- function(mSet, blanks = NULL, ppm2 = 15, scale =
     is_blank <- map$sample %in% blanks
     samples <- which(!is_blank)
     if (!length(samples)) stop("No matched sample MS2 spectra remain after excluding blanks.")
+    # Import retains at most one spectrum per file and feature.
     references <- split(raw$spectra[is_blank], map$feature[is_blank])
-    corrected <- lapply(samples, function(i)
-        .dims_subtract_fragments(raw$spectra[[i]], references[[as.character(map$feature[i])]],
-                                 ppm2, scale))
-    keep <- vapply(corrected, nrow, integer(1)) > 0L
-    if (!any(keep)) stop("No sample fragments remain after blank subtraction.")
+    qc <- map[samples, c("sample", "feature", "scan", "precursor")]
+    ids <- as.character(qc$feature)
+    qc$blank_count <- unname(lengths(references[ids]))
+    qc$blank_fraction <- if (length(blanks)) qc$blank_count / length(blanks) else 0
+    qc$fragments_before <- vapply(raw$spectra[samples], nrow, integer(1))
+    qc$decision <- "retained"
+    source <- NULL
+    if (method %in% c("precursor", "hybrid")) {
+        remove <- qc$blank_count > 0 & qc$blank_fraction >= blank_fraction
+        qc$decision[remove] <- "precursor"
+    } else if (method == "ratio") {
+        ratios <- .dims_blank_ratio(mSet, samples, blanks)
+        source <- ratios$source
+        qc$sample_intensity <- ratios$sample
+        qc$blank_median <- ratios$blank
+        qc$ratio <- ratios$ratio
+        qc$decision[!is.na(qc$ratio) & qc$ratio < sample_blank_ratio] <- "ratio"
+    }
+    corrected <- raw$spectra[samples]
+    retained <- qc$decision == "retained"
+    if (method %in% c("fragment", "hybrid")) {
+        adjust <- which(retained & qc$blank_count > 0)
+        corrected[adjust] <- lapply(adjust, function(i)
+            .dims_subtract_fragments(corrected[[i]], references[[ids[i]]], ppm2, scale))
+    }
+    qc$fragments_after <- vapply(corrected, nrow, integer(1))
+    qc$fragments_after[!retained] <- 0L
+    qc$decision[retained & qc$fragments_after == 0L] <- "fragments"
+    keep <- qc$decision == "retained"
+    if (!any(keep))
+        warning("Blank filtering removed all sample spectra. Inspect MSnResults$dims_dda$summary.")
     mSet@MSnResults$dims_dda <- list(files = raw$files, blanks = blanks,
         selections = map[samples[keep], , drop = FALSE], spectra = corrected[keep],
-        ppm2 = ppm2, scale = scale)
+        ppm2 = ppm2, scale = scale, method = method, blank_fraction = blank_fraction,
+        sample_blank_ratio = sample_blank_ratio, intensity_source = source, summary = qc)
     mSet@MSnResults[c("Concensus_spec", "DBMatchRes", "DBAnnoteRes")] <- NULL
     mSet
 }
@@ -354,6 +459,7 @@ PerformDIMSnBlankSubtraction <- function(mSet, blanks = NULL, ppm2 = 15, scale =
     .infusion_number(fraction, "concensus_fraction")
     if (!ppm2 || fraction > 1) stop("Use a positive ppm2 and a consensus fraction from 0 to 1.")
     map <- data$selections
+    if (!nrow(map)) stop("No sample spectra remain. Adjust PerformDIMSnBlankSubtraction() settings.")
     groups <- split(seq_len(nrow(map)), map$feature)
     ids <- as.integer(names(groups)) - 1L
     consensus <- lapply(groups, function(g) {
