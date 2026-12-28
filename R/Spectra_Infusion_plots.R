@@ -1,7 +1,7 @@
 # Infusion diagnostics use the active device, including a caller's mfrow layout.
 .infusion_plot_files <- function(data, files, xlim) {
     filenames <- data$fileNames
-    if (!length(filenames) || length(data$scan_ms1) != length(filenames))
+    if (!length(filenames))
         stop("Import MS1 files with PerformInfusionImport first.")
     if (!is.null(xlim) && (!is.numeric(xlim) || length(xlim) != 2L ||
                           any(!is.finite(xlim)) || xlim[1L] >= xlim[2L]))
@@ -15,14 +15,14 @@
 }
 
 .infusion_plot_windows <- function(data, i) {
-    scans <- data$scan_ms1[[i]]
-    n <- length(scans)
+    n <- if (is.null(data$scan_indices)) length(data$scan_ms1[[i]]) else length(data$scan_indices[[i]])
     bounds <- data$scan_windows[[i]]
     if (is.null(bounds)) bounds <- matrix(NA_real_, n, 2L)
     if (!is.matrix(bounds) || !is.numeric(bounds) || !identical(dim(bounds), c(n, 2L)))
         stop("Invalid scan windows for ", data$fileNames[i])
     missing <- !is.finite(bounds[, 1L]) | !is.finite(bounds[, 2L]) |
         bounds[, 1L] < 0 | bounds[, 2L] <= bounds[, 1L]
+    if (any(missing)) scans <- .infusion_scans(data, i)
     for (j in which(missing)) {
         mz <- if (length(scans[[j]])) scans[[j]][, 1L] else numeric()
         mz <- mz[is.finite(mz) & mz > 0]
@@ -61,7 +61,7 @@
 #' @seealso [PlotInfusionOverlap()]
 #' @export
 PlotInfusionScanWindows <- function(mSet, files = NULL, xlim = NULL) {
-    data <- mSet@MSnData
+    data <- .infusion_ms1(.infusion_upgrade(mSet))
     ids <- .infusion_plot_files(data, files, xlim)
     w <- do.call(rbind, lapply(ids, function(i) .infusion_plot_windows(data, i)))
     if (!any(is.finite(w$low))) stop("No scan bounds or observed masses to plot.")
@@ -125,8 +125,9 @@ PlotInfusionScanWindows <- function(mSet, files = NULL, xlim = NULL) {
         stop("Run PerformDIMSPeakProfiling with method = 'KDE' and mode = 'DIMS' first.")
     # Compare the original pair, even when one side was excluded from the
     # reported matrix. Only reprocess the selected files, on demand.
+    scans <- .infusion_scans(data, i)
     if (!is.null(qc$overlap_config)) {
-        job <- list(scans = data$scan_ms1[[i]], windows = original[[i]], sample = i)
+        job <- list(scans = scans, windows = original[[i]], sample = i)
         peaks <- .infusion_kde(job, qc$overlap_config)
     }
     if (!is.null(xlim))
@@ -139,7 +140,7 @@ PlotInfusionScanWindows <- function(mSet, files = NULL, xlim = NULL) {
     if (any(!is.finite(low) | !is.finite(high) | low <= 0 | high < low))
         stop("Cannot recover positive scan intensities for ", data$fileNames[i])
     ratio <- high / low
-    windows <- .infusion_pair_labels(data$scan_ms1[[i]], qc$noise, p)
+    windows <- .infusion_pair_labels(scans, qc$noise, p)
     pairs <- data.frame(file = rep(data$fileNames[i], nrow(p)), scans = windows,
                         mz = p$mz, lower = low, higher = high, ratio = ratio,
                         flagged = ratio >= threshold)
@@ -181,7 +182,10 @@ PlotInfusionScanWindows <- function(mSet, files = NULL, xlim = NULL) {
 #' @export
 PlotInfusionOverlap <- function(mSet, files = NULL, threshold = 5, xlim = NULL,
                                 logRatio = FALSE) {
-    data <- mSet@MSnData
+    mSet <- .infusion_upgrade(mSet)
+    data <- .infusion_ms1(mSet)
+    data$infusion_peaks <- mSet@peakfilling$infusion_peaks
+    data$infusion_qc <- mSet@peakfilling$infusion_qc
     ids <- .infusion_plot_files(data, files, xlim)
     .infusion_number(threshold, "threshold")
     if (threshold < 1) stop("threshold must be at least one.")
