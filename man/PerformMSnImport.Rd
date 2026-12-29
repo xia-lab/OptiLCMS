@@ -10,7 +10,8 @@ PerformMSnImport(
   targetFeatures = NULL,
   acquisitionMode = "DDA",
   SWATH_file = NULL,
-  ppm1 = 5
+  ppm1 = 5,
+  scanGroups = NULL
 )
 }
 \arguments{
@@ -20,12 +21,18 @@ PerformMSnImport(
 
 \item{targetFeatures}{targetFeatures}
 
-\item{acquisitionMode}{acquisitionMode}
+\item{acquisitionMode}{One of "DDA", "DIA" or "AIF". For AIF, supply
+annotated MS1 peaks or a targetFeatures matrix with columns mzmin, mzmax,
+rtmin, rtmax in that order, with retention times in seconds.}
 
 \item{SWATH_file}{SWATH_file}
 
 \item{ppm1}{Numeric, precursor tolerance in ppm. When the targets are taken from an MS1 result (\code{mSet}), each target's precursor window
 is its own m/z +- \code{ppm1}, not the extent of the peak group (see \code{.msn_target_window}).}
+
+\item{scanGroups}{Optional AIF function mapping an mzR header to one label per scan.
+Use "MS1", one label per fragmentation energy, and NA to omit reference scans.
+Required for multiple MS1 acquisition functions.}
 }
 \value{
 mSet Object

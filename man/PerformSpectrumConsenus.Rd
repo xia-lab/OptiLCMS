@@ -36,6 +36,9 @@ mSet Object
 PerformSpectrumConsenus
 }
 \details{
+For AIF, the minimum number of files is the requested fraction
+times the total file count, rounded up. Use user_dbCorrection = FALSE
+to require this support for each fragment without library rescue.
 DI-DDA consensus uses only nonblank samples with a corrected
 spectrum for the feature. A fragment must occur in more than the
 requested fraction of contributing samples (all samples for 1).
