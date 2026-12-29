@@ -1,3 +1,7 @@
+Changes after version 1.9.3
++ Blank samples are recognised whatever the case of their group label ("Blank", "blanks", "BLK", "Solvent blank"): blank subtraction looked for "BLANK" exactly and was skipped otherwise.
++ Blank subtraction no longer stops the run when the blank has fewer than four features: the fold change of 10 is used.
+
 Changes in version 1.9.3 (2026-11-16)
 + Network annotation (PerformExpNetAnalysis): each isotope edge is scored against the theoretical ratio of its own formula, not the first edge's; a dataset without isotope edges no longer stops with an error.
 
