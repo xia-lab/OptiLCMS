@@ -2833,12 +2833,12 @@ PerformBlankSubstraction <- function(mSet){
   BlkPeak <- which(dm$BLANK != 0);
   BlkSample <- which(mSet@rawOnDisk@phenoData@data[["sample_group"]] == "BLANK");
   RegSample <- which(mSet@rawOnDisk@phenoData@data[["sample_group"]] != "BLANK");
-  res <- sapply(BlkPeak, FUN = function(x) {
+  res <- vapply(BlkPeak, FUN.VALUE = numeric(1L), FUN = function(x) {
     idxs <- peakidx[[x]];
     feattb <- chromPeaks[idxs,]; # feature table - feattb
     blkinto <- mean(feattb$into[feattb$sample %in% BlkSample])
     smlinto <- mean(feattb$into[!(feattb$sample %in% BlkSample)])
-    if(is.nan(smlinto)){return(NA)}
+    if(is.nan(smlinto)){return(NA_real_)}
     smlinto/blkinto
   })
   ## Estimating the threshold for filtering
@@ -2850,7 +2850,8 @@ PerformBlankSubstraction <- function(mSet){
   } else {
     blk_thresh <- round(sort_res[length(sort_res)*0.2]) # Keep top 20% FC (sample/blank) peaks
   }
-  if(!is.numeric(blk_thresh)){
+  # a blank with only a few features gives no usable number here (numeric(0) or NA)
+  if(!(length(blk_thresh) == 1L && is.finite(blk_thresh))){
     MessageOutput("No threshold can be evaluted for blank substraction, will use 10 !", ecol = "\n")
     blk_thresh <- 10;
   } else {

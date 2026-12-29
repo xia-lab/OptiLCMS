@@ -233,6 +233,13 @@ ImportRawMSData <-
       stop("No correct sample/sclass found!")
     }
     
+    # The blank group has one name from here on: every later step looks for "BLANK" exactly
+    blank_idx <- .ov_is_blank_group(sclass);
+    if(any(blank_idx)){
+      sclass <- as.character(sclass);
+      sclass[blank_idx] <- "BLANK";
+    }
+    
     # remove all MS2 files when doing MS1 data processing
     if(any(sclass=="MS2")){
       ms2_idx <- (sclass=="MS2");
@@ -1784,3 +1791,8 @@ DetectMS2Design <- function(msfile = "NA"){
     return(design_df0)
   }
 }
+
+# Whether a group label means a blank, in any case: "blank", "blanks" or "blk", alone or followed by _ . - and a suffix,
+# or named for its kind ("Solvent blank").
+.ov_is_blank_group <- function(label)
+  grepl("^((solvent|process|procedural|extraction|method|reagent|instrument)[ _.-]?)?(blanks?|blk)([_.-].*)?$", trimws(as.character(label)), ignore.case = TRUE)
