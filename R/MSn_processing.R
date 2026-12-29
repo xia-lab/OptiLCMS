@@ -67,7 +67,12 @@
 #' @param mSet mSet
 #' @param filesPath filesPath
 #' @param targetFeatures targetFeatures
-#' @param acquisitionMode acquisitionMode
+#' @param acquisitionMode One of "DDA", "DIA" or "AIF". For AIF, supply
+#'   annotated MS1 peaks or a targetFeatures matrix with columns mzmin, mzmax,
+#'   rtmin, rtmax in that order, with retention times in seconds.
+#' @param scanGroups Optional AIF function mapping an mzR header to one label per scan.
+#'   Use "MS1", one label per fragmentation energy, and NA to omit reference scans.
+#'   Required for multiple MS1 acquisition functions.
 #' @param SWATH_file SWATH_file
 #' @param ppm1 Numeric, precursor tolerance in ppm. When the targets are taken from an MS1 result (\code{mSet}), each target's precursor window
 #'   is its own m/z +- \code{ppm1}, not the extent of the peak group (see \code{.msn_target_window}).
@@ -79,7 +84,9 @@ PerformMSnImport <- function(mSet = NULL,
                              targetFeatures = NULL,
                              acquisitionMode = "DDA",
                              SWATH_file = NULL,
-                             ppm1 = 5){
+                             ppm1 = 5, scanGroups = NULL){
+  if (identical(acquisitionMode, "AIF"))
+    return(.aif_import(mSet, filesPath, targetFeatures, ppm1, scanGroups))
   require(mzR)
   
   if(is.null(mSet) & is.null(targetFeatures)){
@@ -89,7 +96,7 @@ PerformMSnImport <- function(mSet = NULL,
     warning("Both mSet object and targetFeatures matrix provided! We will use targetFeatures matrix here!")
   }
   if(acquisitionMode != "DDA" & acquisitionMode != "DIA"){
-    stop("acquisitionMode must be one of the \"DDA\" and \"DIA\".")
+    stop("acquisitionMode must be DDA, DIA or AIF.")
   }
   if(acquisitionMode == "DIA" & is.null(mSet) & is.null(targetFeatures)){
     stop("For DIA data, you must provide a targeted feature list (targetFeatures) or MS1 data processing results (mSet).")
@@ -549,7 +556,10 @@ PerformDIADeconvolution <- function(mSet= NULL,
 #' @param use_rt Logical, whether to use retention time in consensus processing.
 #' @param user_dbCorrection Logical, whether to apply database-based correction.
 #' @param useEntropy Logical, whether to use entropy during consensus matching (default FALSE).
-#' @details DI-DDA consensus uses only nonblank samples with a corrected
+#' @details For AIF, the minimum number of files is the requested fraction
+#'   times the total file count, rounded up. Use user_dbCorrection = FALSE
+#'   to require this support for each fragment without library rescue.
+#'   DI-DDA consensus uses only nonblank samples with a corrected
 #'   spectrum for the feature. A fragment must occur in more than the
 #'   requested fraction of contributing samples (all samples for 1).
 #'   Single spectra are retained directly. Retention time and database
@@ -598,6 +608,25 @@ PerformSpectrumConsenus <- function(mSet = NULL,
     peak_mtx <- MSn_data$peak_mtx;
   }
 
+  if (identical(MSn_data$acquisitionMode, "AIF")) {
+    if (!is.numeric(concensus_fraction) || length(concensus_fraction) != 1L ||
+        !is.finite(concensus_fraction) || concensus_fraction < 0 || concensus_fraction > 1)
+      stop("concensus_fraction must be between 0 and 1")
+    # SpectrumConsensus uses count > floor(n*f) and passes singletons
+    # through unchanged. Require at least ceiling(n*f) files for AIF.
+    n <- length(DecoedRes)
+    minimum <- max(1, ceiling(n * concensus_fraction))
+    concensus_fraction <- (minimum - 0.5) / n
+    if (minimum > 1) {
+      counts <- tabulate(unlist(lapply(DecoedRes, function(x) x$FeatureIdx + 1L)),
+                         nbins = nrow(peak_mtx))
+      DecoedRes <- lapply(DecoedRes, function(x) {
+        keep <- counts[x$FeatureIdx + 1L] >= minimum
+        list(Spectra = x$Spectra[keep], Indicator = x$Indicator[keep],
+             FeatureIdx = x$FeatureIdx[keep])
+      })
+    }
+  }
   Concensus_spec = list();
   Concensus_spec = SpectrumConsensus(DecoedRes, 
                                      peak_mtx, 
