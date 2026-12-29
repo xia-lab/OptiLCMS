@@ -29,6 +29,18 @@ path_annotate_met_only <- function(ilp_nodes, solution_index, class_index, canu_
     .Call(`_OptiLCMS_path_annotate_met_only`, ilp_nodes, solution_index, class_index, canu_met, ilp_edges_anno_met, dis_mat_met, g_annotation)
 }
 
+aif_fit <- function(targets, low, ms1, high, aif, ppm1, ppm2, scans, sn, shape, rtTol, minFragmentIntensity, singlyCharged, ridge, progress) {
+    .Call(`_OptiLCMS_aif_fit`, targets, low, ms1, high, aif, ppm1, ppm2, scans, sn, shape, rtTol, minFragmentIntensity, singlyCharged, ridge, progress)
+}
+
+aif_sample_cor <- function(feature, mass, file, x, y, ppm, minSamples) {
+    .Call(`_OptiLCMS_aif_sample_cor`, feature, mass, file, x, y, ppm, minSamples)
+}
+
+aif_pool <- function(targets, lowRT, ms1, highRT, high, ppm1, ppm2, threshold, singlyCharged, minSamples, cutoff, progress) {
+    .Call(`_OptiLCMS_aif_pool`, targets, lowRT, ms1, highRT, high, ppm1, ppm2, threshold, singlyCharged, minSamples, cutoff, progress)
+}
+
 PerformDIA_main <- function(pm, swath, scanrt1, scanrt2, scanms1, scanms2, pkw_min, ppm2, sn, sm_span, filt) {
     .Call(`_OptiLCMS_PerformDIA_main`, pm, swath, scanrt1, scanrt2, scanms1, scanms2, pkw_min, ppm2, sn, sm_span, filt)
 }
