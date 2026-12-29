@@ -14,7 +14,9 @@ FormatMSnAnnotation(mSet = NULL, topN = 5L, isLipidomics = FALSE)
 \item{isLipidomics}{Logical, whether to format output for lipidomics workflows.}
 }
 \value{
-mSet Object
+A data frame of ranked annotations. Features without a usable
+annotation are omitted from the table and its saved index files.
+Raw search results retain one entry per consensus feature.
 }
 \description{
 FormatMSnAnnotation

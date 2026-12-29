@@ -889,7 +889,9 @@ PerformResultsExport <- function(mSet = NULL,
 #' @param topN Integer, number of top-ranked annotations to keep.
 #' @param isLipidomics Logical, whether to format output for lipidomics workflows.
 #'
-#' @return mSet Object
+#' @return A data frame of ranked annotations. Features without a usable
+#'   annotation are omitted from the table and its saved index files.
+#'   Raw search results retain one entry per consensus feature.
 #' @export
 FormatMSnAnnotation <- function(mSet = NULL,
                                 topN = 5L,
@@ -920,219 +922,59 @@ FormatMSnAnnotation <- function(mSet = NULL,
   }
   peak_idx <- mSet@MSnResults[["Concensus_spec"]][[1]]
   peak_mtx_identified <- peak_mtx[peak_idx+1, , drop = FALSE]
-  MS1_peak_idx_all <- row.names(mSet@MSnData[["peak_mtx"]])
-  if(is.null(MS1_peak_idx_all)){
-    MS1_peak_idx_all <- c(1:nrow(mSet@MSnData[["peak_mtx"]]))
-  }
+  MS1_peak_idx_all <- rownames(peak_mtx)
+  if (is.null(MS1_peak_idx_all)) MS1_peak_idx_all <- seq_len(nrow(peak_mtx))
   MS1_peak_idx_identified <- MS1_peak_idx_all[peak_idx+1]
-  ## formarring MS2 results [topN, compounds, inchikey and scores]
-  maxN <- max(vapply(1:length(mSet@MSnResults$DBAnnoteRes), function(x){
-    if(length(mSet@MSnResults[["DBAnnoteRes"]][[x]])==0){
-      return(0L)
-    } else {
-      return(length(mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][[1]]))
+
+  annotations <- mSet@MSnResults[["DBAnnoteRes"]]
+  if (length(annotations) != length(peak_idx))
+    stop("Annotation results do not match the consensus feature count.")
+
+  # An empty leading feature or isomer must not dictate the export schema.
+  hits <- lapply(annotations, function(isomers) {
+    for (hit in isomers) {
+      if (length(hit$Scores)) return(hit)
     }
-  }, integer(1L)))
-  if(topN > maxN){
+    NULL
+  })
+  maxN <- max(vapply(hits, function(hit) length(hit$Scores), integer(1L)))
+  if (topN > maxN) {
     warning("Current MSn annotation results contain at most ", maxN, " annotations.")
-    topN <- maxN;
+    topN <- maxN
   }
-  if(topN == 0){
+  if (topN == 0L) {
     warning("No compound identification results found!")
     return(data.frame())
   }
-  nmss <- names(mSet@MSnResults[["DBAnnoteRes"]][[1]][[1]])
-  if(all(c("InchiKeys", "Compounds", "Formula") %in% nmss)){
-    topNResults <- lapply(1:length(mSet@MSnResults$DBAnnoteRes), function(x){
-      
-      if(length(mSet@MSnResults[["DBAnnoteRes"]][[x]]) == 0){
-        if(isLipidomics){
-          return(data.frame(cmpds = character(1L),
-                            inchikeys = character(1L),
-                            formulas = character(1L),
-                            scores = double(1L),
-                            databases = character(1L),
-                            supclass = NA,
-                            mainclass = NA,
-                            subclass = NA))
-        } else {
-          return(data.frame(cmpds = character(1L),
-                            inchikeys = character(1L),
-                            formulas = character(1L),
-                            scores = double(1L),
-                            databases = character(1L)))
-        }
-      }
-      cmpds <- mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Compounds"]];
-      inchikeys <- mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["InchiKeys"]];
-      formulas <- mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Formula"]];
-      scores <-  mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Scores"]];
-      databases <-  mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Database"]]
-      
-      uincks <- unique(inchikeys)
-      uincks <- uincks[uincks != ""]
-      if(length(uincks) > topN){
-        uincks <- uincks[1:topN]; #original order kept
-      }
-      idx <- vapply(uincks, function(x){which(x==inchikeys)[1]}, FUN.VALUE = integer(1L),USE.NAMES = F)
-      if(length(idx) == 0){
-        if(isLipidomics){
-          return(data.frame(cmpds = character(1L),
-                            inchikeys = character(1L),
-                            formulas = character(1L),
-                            scores = double(1L),
-                            databases = character(1L),
-                            supclass = NA,
-                            mainclass = NA,
-                            subclass = NA))
-        } else {
-          return(data.frame(cmpds = character(1L),
-                            inchikeys = character(1L),
-                            formulas = character(1L),
-                            scores = double(1L),
-                            databases = character(1L)))
-        }
-      }
-      if(isLipidomics){
-        if(!is.null(mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Super_Class"]])){
-          supcls <- mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Super_Class"]];
-          mancls <- mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Main_Class"]];
-          subcls <- mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Sub_Class"]];
-          data.frame(cmpds = cmpds[idx],
-                     inchikeys = inchikeys[idx],
-                     formulas = formulas[idx],
-                     scores = scores[idx],
-                     databases = databases[idx],
-                     supclass = supcls[idx],
-                     mainclass = mancls[idx],
-                     subclass = subcls[idx])
-        } else {
-          data.frame(cmpds = cmpds[idx],
-                     inchikeys = inchikeys[idx],
-                     formulas = formulas[idx],
-                     scores = scores[idx],
-                     databases = databases[idx],
-                     supclass = NA,
-                     mainclass = NA,
-                     subclass = NA)
-        }
-      } else {
-        data.frame(cmpds = cmpds[idx],
-                   inchikeys = inchikeys[idx],
-                   formulas = formulas[idx],
-                   scores = scores[idx],
-                   databases = databases[idx])
-      }
-    })
-    
-  } else if("InchiKeys" %in% nmss){
-    topNResults <- lapply(1:length(mSet@MSnResults$DBAnnoteRes), function(x){
-      
-      inchikeys <- mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["InchiKeys"]];
-      scores <-  mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Scores"]];
-      
-      uincks <- unique(inchikeys)
-      uincks <- uincks[uincks != ""]
-      if(length(uincks) > topN){
-        uincks <- uincks[1:topN]; #original order kept
-      }
-      idx <- vapply(uincks, function(x){which(x==inchikeys)[1]}, FUN.VALUE = integer(1L),USE.NAMES = F)
-      if(isLipidomics){
-        if(!is.null(mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Super_Class"]])){
-          supcls <- mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Super_Class"]];
-          mancls <- mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Main_Class"]];
-          subcls <- mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Sub_Class"]];
-          data.frame(inchikeys = inchikeys[idx],
-                     scores = scores[idx],
-                     supclass = supcls[idx],
-                     mainclass = mancls[idx],
-                     subclass = subcls[idx])
-        } else {
-          data.frame(inchikeys = inchikeys[idx],
-                     scores = scores[idx],
-                     supclass = NA,
-                     mainclass = NA,
-                     subclass = NA)
-        }
-      } else {
-        data.frame(inchikeys = inchikeys[idx],
-                   scores = scores[idx])
-      }
-    })
-    
-  } else if("Compounds" %in% nmss){
-    topNResults <- lapply(1:length(mSet@MSnResults$DBAnnoteRes), function(x){
-      
-      cmpds <- mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Compounds"]];
-      scores <-  mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Scores"]];
-      
-      uincks <- unique(cmpds)
-      uincks <- uincks[uincks != ""]
-      if(length(uincks) > topN){
-        uincks <- uincks[1:topN]; #original order kept
-      }
-      idx <- vapply(uincks, function(x){which(x==cmpds)[1]}, FUN.VALUE = integer(1L),USE.NAMES = F)
-      if(isLipidomics){
-        if(!is.null(mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Super_Class"]])){
-          supcls <- mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Super_Class"]];
-          mancls <- mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Main_Class"]];
-          subcls <- mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Sub_Class"]];
-          data.frame(cmpds = cmpds[idx],
-                     scores = scores[idx],
-                     supclass = supcls[idx],
-                     mainclass = mancls[idx],
-                     subclass = subcls[idx])
-        } else {
-          data.frame(cmpds = cmpds[idx],
-                     scores = scores[idx],
-                     supclass = NA,
-                     mainclass = NA,
-                     subclass = NA)
-        }
-      } else {
-        data.frame(cmpds = cmpds[idx],
-                   scores = scores[idx])
-      }
-    })
-    
-  }  else if("Formula" %in% nmss){
-    topNResults <- lapply(1:length(mSet@MSnResults$DBAnnoteRes), function(x){
-      
-      formulas <- mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Formula"]];
-      scores <-  mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Scores"]];
-      
-      uincks <- unique(formulas)
-      uincks <- uincks[uincks != ""]
-      if(length(uincks) > topN){
-        uincks <- uincks[1:topN]; #original order kept
-      }
-      idx <- vapply(uincks, function(x){which(x==formulas)[1]}, FUN.VALUE = integer(1L),USE.NAMES = F)
-      if(isLipidomics){
-        if(!is.null(mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Super_Class"]])){
-          supcls <- mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Super_Class"]];
-          mancls <- mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Main_Class"]];
-          subcls <- mSet@MSnResults[["DBAnnoteRes"]][[x]][[1]][["Sub_Class"]];
-          data.frame(formulas = formulas[idx],
-                     scores = scores[idx],
-                     supclass = supcls[idx],
-                     mainclass = mancls[idx],
-                     subclass = subcls[idx])
-        } else {
-          data.frame(formulas = formulas[idx],
-                     scores = scores[idx],
-                     supclass = NA,
-                     mainclass = NA,
-                     subclass = NA)
-        }
-      } else {
-        data.frame(formulas = formulas[idx],
-                   scores = scores[idx])
-      }
-    })
-    
-  }
 
-  keep_peak_idx <- vapply(topNResults, function(x){nrow(x) != 0}, logical(length = 1L))
+  topNResults <- lapply(hits, function(hit) {
+    if (is.null(hit)) return(NULL)
+    key <- hit$InchiKeys
+    if (is.null(key)) key <- hit$Compounds
+    if (is.null(key)) key <- hit$Formula
+    idx <- head(which(!is.na(key) & nzchar(key) & !duplicated(key)), topN)
+    if (!length(idx)) return(NULL)
+
+    out <- data.frame(scores = hit$Scores[idx])
+    out$cmpds <- hit$Compounds[idx]
+    out$inchikeys <- hit$InchiKeys[idx]
+    out$formulas <- hit$Formula[idx]
+    out$databases <- hit$Database[idx]
+    if (isLipidomics) {
+      out$supclass <- if (is.null(hit$Super_Class)) NA else hit$Super_Class[idx]
+      out$mainclass <- if (is.null(hit$Main_Class)) NA else hit$Main_Class[idx]
+      out$subclass <- if (is.null(hit$Sub_Class)) NA else hit$Sub_Class[idx]
+    }
+    out
+  })
+
+  # Apply the same filter to annotations and both original feature indices.
+  keep_peak_idx <- !vapply(topNResults, is.null, logical(1L))
+  if (!any(keep_peak_idx)) {
+    warning("No compound identification results found!")
+    return(data.frame())
+  }
+  topNResults <- topNResults[keep_peak_idx]
   peak_idx_vals <- peak_idx+1
   peak_mtx_identified <- peak_mtx_identified[keep_peak_idx, , drop = FALSE]
   peak_idx_vals <- peak_idx_vals[keep_peak_idx]
@@ -1161,7 +1003,7 @@ FormatMSnAnnotation <- function(mSet = NULL,
           df_res[1,seq(3,(nrow(x)-1)*8+3, by = 8)] <- x$formulas
         }
         df_res[1,seq(4,(nrow(x)-1)*8+4, by = 8)] <- ifelse(x$scores<0.1, yes = 0, no = round(x$scores,2))
-        df_res[1,seq(5,(nrow(x)-1)*8+5, by = 8)] <- x$databases
+        if (!is.null(x$databases)) df_res[1,seq(5,(nrow(x)-1)*8+5, by = 8)] <- x$databases
         
         df_res[1,seq(6,(nrow(x)-1)*8+6, by = 8)] <- x$supclass
         df_res[1,seq(7,(nrow(x)-1)*8+7, by = 8)] <- x$mainclass
@@ -1194,7 +1036,7 @@ FormatMSnAnnotation <- function(mSet = NULL,
           df_res[1,seq(3,(nrow(x)-1)*5+3, by = 5)] <- x$formulas
         }
         df_res[1,seq(4,(nrow(x)-1)*5+4, by = 5)] <- ifelse(x$scores<0.1, yes = 0, no = round(x$scores,2))
-        df_res[1,seq(5,(nrow(x)-1)*5+5, by = 5)] <- x$databases
+        if (!is.null(x$databases)) df_res[1,seq(5,(nrow(x)-1)*5+5, by = 5)] <- x$databases
       }
       colnames(df_res) <- colnms
       df_res
@@ -1214,7 +1056,7 @@ FormatMSnAnnotation <- function(mSet = NULL,
     uniInks <- unique(tolower(res_dt$Compound_1));
     row_idx <- vapply(uniInks, function(x){
       score_nums <- res_dt$Score_1[tolower(res_dt$Compound_1) == x]
-      which(res_dt$Compound_1 == x)[which.max(score_nums)]
+      which(tolower(res_dt$Compound_1) == x)[which.max(score_nums)]
     }, integer(1L))
     peak_mtx_res <- peak_mtx_identified[row_idx, , drop = FALSE]
     res_dtx <- res_dt[row_idx,]
