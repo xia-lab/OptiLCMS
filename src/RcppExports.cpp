@@ -124,6 +124,70 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// aif_fit
+NumericMatrix aif_fit(NumericMatrix targets, NumericVector low, List ms1, NumericVector high, List aif, double ppm1, double ppm2, int scans, double sn, double shape, double rtTol, double minFragmentIntensity, bool singlyCharged, double ridge, SEXP progress);
+RcppExport SEXP _OptiLCMS_aif_fit(SEXP targetsSEXP, SEXP lowSEXP, SEXP ms1SEXP, SEXP highSEXP, SEXP aifSEXP, SEXP ppm1SEXP, SEXP ppm2SEXP, SEXP scansSEXP, SEXP snSEXP, SEXP shapeSEXP, SEXP rtTolSEXP, SEXP minFragmentIntensitySEXP, SEXP singlyChargedSEXP, SEXP ridgeSEXP, SEXP progressSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericMatrix >::type targets(targetsSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type low(lowSEXP);
+    Rcpp::traits::input_parameter< List >::type ms1(ms1SEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type high(highSEXP);
+    Rcpp::traits::input_parameter< List >::type aif(aifSEXP);
+    Rcpp::traits::input_parameter< double >::type ppm1(ppm1SEXP);
+    Rcpp::traits::input_parameter< double >::type ppm2(ppm2SEXP);
+    Rcpp::traits::input_parameter< int >::type scans(scansSEXP);
+    Rcpp::traits::input_parameter< double >::type sn(snSEXP);
+    Rcpp::traits::input_parameter< double >::type shape(shapeSEXP);
+    Rcpp::traits::input_parameter< double >::type rtTol(rtTolSEXP);
+    Rcpp::traits::input_parameter< double >::type minFragmentIntensity(minFragmentIntensitySEXP);
+    Rcpp::traits::input_parameter< bool >::type singlyCharged(singlyChargedSEXP);
+    Rcpp::traits::input_parameter< double >::type ridge(ridgeSEXP);
+    Rcpp::traits::input_parameter< SEXP >::type progress(progressSEXP);
+    rcpp_result_gen = Rcpp::wrap(aif_fit(targets, low, ms1, high, aif, ppm1, ppm2, scans, sn, shape, rtTol, minFragmentIntensity, singlyCharged, ridge, progress));
+    return rcpp_result_gen;
+END_RCPP
+}
+// aif_sample_cor
+NumericVector aif_sample_cor(NumericVector feature, NumericVector mass, NumericVector file, NumericVector x, NumericVector y, double ppm, int minSamples);
+RcppExport SEXP _OptiLCMS_aif_sample_cor(SEXP featureSEXP, SEXP massSEXP, SEXP fileSEXP, SEXP xSEXP, SEXP ySEXP, SEXP ppmSEXP, SEXP minSamplesSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericVector >::type feature(featureSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type mass(massSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type file(fileSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type x(xSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type y(ySEXP);
+    Rcpp::traits::input_parameter< double >::type ppm(ppmSEXP);
+    Rcpp::traits::input_parameter< int >::type minSamples(minSamplesSEXP);
+    rcpp_result_gen = Rcpp::wrap(aif_sample_cor(feature, mass, file, x, y, ppm, minSamples));
+    return rcpp_result_gen;
+END_RCPP
+}
+// aif_pool
+NumericMatrix aif_pool(NumericMatrix targets, List lowRT, List ms1, List highRT, List high, double ppm1, double ppm2, double threshold, bool singlyCharged, int minSamples, double cutoff, SEXP progress);
+RcppExport SEXP _OptiLCMS_aif_pool(SEXP targetsSEXP, SEXP lowRTSEXP, SEXP ms1SEXP, SEXP highRTSEXP, SEXP highSEXP, SEXP ppm1SEXP, SEXP ppm2SEXP, SEXP thresholdSEXP, SEXP singlyChargedSEXP, SEXP minSamplesSEXP, SEXP cutoffSEXP, SEXP progressSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericMatrix >::type targets(targetsSEXP);
+    Rcpp::traits::input_parameter< List >::type lowRT(lowRTSEXP);
+    Rcpp::traits::input_parameter< List >::type ms1(ms1SEXP);
+    Rcpp::traits::input_parameter< List >::type highRT(highRTSEXP);
+    Rcpp::traits::input_parameter< List >::type high(highSEXP);
+    Rcpp::traits::input_parameter< double >::type ppm1(ppm1SEXP);
+    Rcpp::traits::input_parameter< double >::type ppm2(ppm2SEXP);
+    Rcpp::traits::input_parameter< double >::type threshold(thresholdSEXP);
+    Rcpp::traits::input_parameter< bool >::type singlyCharged(singlyChargedSEXP);
+    Rcpp::traits::input_parameter< int >::type minSamples(minSamplesSEXP);
+    Rcpp::traits::input_parameter< double >::type cutoff(cutoffSEXP);
+    Rcpp::traits::input_parameter< SEXP >::type progress(progressSEXP);
+    rcpp_result_gen = Rcpp::wrap(aif_pool(targets, lowRT, ms1, highRT, high, ppm1, ppm2, threshold, singlyCharged, minSamples, cutoff, progress));
+    return rcpp_result_gen;
+END_RCPP
+}
 // PerformDIA_main
 List PerformDIA_main(List pm, NumericMatrix swath, NumericVector scanrt1, NumericVector scanrt2, List scanms1, List scanms2, double pkw_min, double ppm2, double sn, double sm_span, double filt);
 RcppExport SEXP _OptiLCMS_PerformDIA_main(SEXP pmSEXP, SEXP swathSEXP, SEXP scanrt1SEXP, SEXP scanrt2SEXP, SEXP scanms1SEXP, SEXP scanms2SEXP, SEXP pkw_minSEXP, SEXP ppm2SEXP, SEXP snSEXP, SEXP sm_spanSEXP, SEXP filtSEXP) {
@@ -952,7 +1016,6 @@ BEGIN_RCPP
 END_RCPP
 }
 
-RcppExport SEXP R_set_obiwarp(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP binYonX(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP binYonX_multi(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP breaks_on_nBins(SEXP, SEXP, SEXP, SEXP);
@@ -963,6 +1026,7 @@ RcppExport SEXP getMZ(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP impute_with_linear_interpolation(SEXP, SEXP);
 RcppExport SEXP impute_with_linear_interpolation_base(SEXP, SEXP, SEXP);
 RcppExport SEXP massifquant(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+RcppExport SEXP R_set_obiwarp(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 
 static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_DecoSpectra", (DL_FUNC) &_OptiLCMS_DecoSpectra, 9},
@@ -972,6 +1036,9 @@ static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_propagate_heterodimer_core", (DL_FUNC) &_OptiLCMS_propagate_heterodimer_core, 5},
     {"_OptiLCMS_path_annotate", (DL_FUNC) &_OptiLCMS_path_annotate, 11},
     {"_OptiLCMS_path_annotate_met_only", (DL_FUNC) &_OptiLCMS_path_annotate_met_only, 7},
+    {"_OptiLCMS_aif_fit", (DL_FUNC) &_OptiLCMS_aif_fit, 15},
+    {"_OptiLCMS_aif_sample_cor", (DL_FUNC) &_OptiLCMS_aif_sample_cor, 7},
+    {"_OptiLCMS_aif_pool", (DL_FUNC) &_OptiLCMS_aif_pool, 12},
     {"_OptiLCMS_PerformDIA_main", (DL_FUNC) &_OptiLCMS_PerformDIA_main, 11},
     {"_OptiLCMS_dia_feature_preparation", (DL_FUNC) &_OptiLCMS_dia_feature_preparation, 3},
     {"_OptiLCMS_SpectraDeconvCore", (DL_FUNC) &_OptiLCMS_SpectraDeconvCore, 9},
@@ -1024,7 +1091,6 @@ static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_RectUnique", (DL_FUNC) &_OptiLCMS_RectUnique, 6},
     {"_OptiLCMS_continuousPtsAboveThreshold", (DL_FUNC) &_OptiLCMS_continuousPtsAboveThreshold, 5},
     {"_OptiLCMS_continuousPtsAboveThresholdIdx", (DL_FUNC) &_OptiLCMS_continuousPtsAboveThresholdIdx, 5},
-    {"R_set_obiwarp",                         (DL_FUNC) &R_set_obiwarp,                         18},
     {"binYonX",                               (DL_FUNC) &binYonX,                               14},
     {"binYonX_multi",                         (DL_FUNC) &binYonX_multi,                         14},
     {"breaks_on_nBins",                       (DL_FUNC) &breaks_on_nBins,                        4},
@@ -1035,6 +1101,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"impute_with_linear_interpolation",      (DL_FUNC) &impute_with_linear_interpolation,       2},
     {"impute_with_linear_interpolation_base", (DL_FUNC) &impute_with_linear_interpolation_base,  3},
     {"massifquant",                           (DL_FUNC) &massifquant,                           14},
+    {"R_set_obiwarp",                         (DL_FUNC) &R_set_obiwarp,                         18},
     {NULL, NULL, 0}
 };
 
