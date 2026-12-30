@@ -47,7 +47,9 @@ PrepareNetAnalysisMSet <- function(mSet, filter_condition=NA){
 #' The validated optimized graph is saved after path annotation. Its vertices
 #' retain the network attributes and gain a `path` attribute containing the
 #' final annotation. It excludes unknown and isolated features and invalid
-#' subnetworks, as determined by `valid_network()`.
+#' subnetworks, as determined by `valid_network()`. MS1 extracted-ion
+#' chromatograms use native mass-window matching after reading raw spectra
+#' with MSnbase.
 #'
 #' @param network_file Path for the qs2 graph file. Defaults to
 #'   `NetID_network.qs2` in the working directory; use `NULL` to disable export.
@@ -1330,20 +1332,29 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
       }
       sample_file <- mzXML_file_path[sample_ID_i]
       rawdata <- readMSData(sample_file, msLevel = 1, mode = "onDisk")
-      if( abs) mzr <- t(sapply(s_em_info$mz, "+", c(-ppm, ppm))) # for absolute ppm
-      else mzr <- t(sapply(s_em_info$mz, "*", c(1 - ppm, 1 + ppm))) # for relative ppm
-      
-      rtr <- t(sapply(s_em_info$rt, "+", c(-delt, delt)))
-      chrs <- chromatogram(rawdata, rt = rtr, mz = mzr)
-      for(i in 1 : length(chrs)) {
-        chr <- chrs[i]
+      if(abs) mzr <- cbind(s_em_info$mz - ppm, s_em_info$mz + ppm)
+      else mzr <- cbind(s_em_info$mz * (1 - ppm), s_em_info$mz * (1 + ppm))
+
+      rtr <- cbind(s_em_info$rt - delt, s_em_info$rt + delt)
+      scan_rt <- rtime(rawdata)
+      scan_indices <- eic_scan_indices_cpp(scan_rt, rtr)
+      if(!length(scan_indices)){
+        stop("No MS1 scans fall within the requested retention-time windows for sample: ", sample_ID)
+      }
+      scan_rt <- scan_rt[scan_indices]
+      scans <- MSnbase::spectra(rawdata[scan_indices], BPPARAM = BiocParallel::SerialParam())
+      chrs <- extract_eics_cpp(scan_rt, lapply(scans, slot, "mz"),
+                               lapply(scans, slot, "intensity"), rtr, mzr)
+      rm(scans, rawdata)
+      for(i in seq_along(chrs)) {
         ints <- list() # its' component(ought to only have 1 component) is a list containing data for the peak, 
         rts <- list() # and the component is named by the sample_ID
         Mz <- vector()
         Rt <- vector()
-        chr = Fill_Miss(delt, chr, thr = PEAK_DATA_LENGTH[1] - 1, LENGTHOUT = 301, PEAK_DATA_LENGTH, F)
-        int <- unname(intensity(chr))
-        rt <- unname(rtime(chr))
+        chr <- fill_eic(chrs[[i]]$intensity, chrs[[i]]$rtime, delt,
+                        thr = PEAK_DATA_LENGTH[1] - 1, LENGTHOUT = 301, PEAK_DATA_LENGTH)
+        int <- chr$intensity
+        rt <- chr$rtime
         if(!sum(int, na.rm = TRUE)) {
           ints[[sample_ID]] <- NA
           rts[[sample_ID]] <- NA
@@ -6082,9 +6093,7 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
   
   
   #### find m data around max within n scans ####
-  Find_M_Data <- function(chr, m , n) {
-    
-    int <- intensity(chr)
+  find_m_data_intensity <- function(int, m, n) {
     inds <- which(!is.na(int))
     dff <- diff(inds, m - 1, 1)
     t_dff <- inds[which(dff <= n - 1)]
@@ -6095,26 +6104,30 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
       return(FALSE)
     }
   }
+
+  Find_M_Data <- function(chr, m, n) {
+    find_m_data_intensity(intensity(chr), m, n)
+  }
+
+  fill_eic <- function(int, rt, delt, thr, LENGTHOUT, PEAK_DATA_LENGTH, door = FALSE) {
+    gate <- (length(int) - sum(is.na(int)) >= thr) &&
+      find_m_data_intensity(int, PEAK_DATA_LENGTH[1], PEAK_DATA_LENGTH[2])
+    if(gate | door) {
+      bins <- seq(min(rt), by = 2*delt/(LENGTHOUT-1), length.out = LENGTHOUT)
+      m <- min(int, na.rm = TRUE)
+      fit <- approx(int ~ rt, xout = bins, yleft = m, yright = m, ties = "ordered")
+      list(intensity = fit$y, rtime = fit$x)
+    } else {
+      list(intensity = 0, rtime = 0)
+    }
+  }
   
   ### fill in missing values ####
   Fill_Miss <- function(delt, chrs, thr, LENGTHOUT, PEAK_DATA_LENGTH, door) {
     if( is.null(dim(chrs))) {
-      
-      gate <- ((length(intensity(chrs)) - sum(is.na(intensity(chrs)))) >= thr) && Find_M_Data(chrs, PEAK_DATA_LENGTH[1], PEAK_DATA_LENGTH[2])
-      if(gate | door) {
-        # each chromatogram has 301 points, within 60s
-        a = length(intensity(chrs))
-        b = sum(is.na(intensity(chrs)))
-        bins <- seq(min(rtime(chrs)), by = 2*delt/(LENGTHOUT-1), length.out = LENGTHOUT)
-        m <- min(intensity(chrs), na.rm = TRUE)
-        a_fit <- approx(intensity(chrs) ~ rtime(chrs),  xout = bins, yleft = m, yright = m, ties = "ordered")
-        chrs@intensity <- a_fit$y
-        chrs@rtime <- a_fit$x
-      } else {
-        chrs@intensity <- 0
-        chrs@rtime <- 0
-      }
-      
+      filled <- fill_eic(intensity(chrs), rtime(chrs), delt, thr, LENGTHOUT, PEAK_DATA_LENGTH, door)
+      chrs@intensity <- filled$intensity
+      chrs@rtime <- filled$rtime
       return(chrs)
     } 
     

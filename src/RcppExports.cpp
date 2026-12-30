@@ -30,6 +30,33 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// eic_scan_indices_cpp
+IntegerVector eic_scan_indices_cpp(NumericVector scan_rt, NumericMatrix rt_ranges);
+RcppExport SEXP _OptiLCMS_eic_scan_indices_cpp(SEXP scan_rtSEXP, SEXP rt_rangesSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericVector >::type scan_rt(scan_rtSEXP);
+    Rcpp::traits::input_parameter< NumericMatrix >::type rt_ranges(rt_rangesSEXP);
+    rcpp_result_gen = Rcpp::wrap(eic_scan_indices_cpp(scan_rt, rt_ranges));
+    return rcpp_result_gen;
+END_RCPP
+}
+// extract_eics_cpp
+List extract_eics_cpp(NumericVector scan_rt, List scan_mz, List scan_intensity, NumericMatrix rt_ranges, NumericMatrix mz_ranges);
+RcppExport SEXP _OptiLCMS_extract_eics_cpp(SEXP scan_rtSEXP, SEXP scan_mzSEXP, SEXP scan_intensitySEXP, SEXP rt_rangesSEXP, SEXP mz_rangesSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericVector >::type scan_rt(scan_rtSEXP);
+    Rcpp::traits::input_parameter< List >::type scan_mz(scan_mzSEXP);
+    Rcpp::traits::input_parameter< List >::type scan_intensity(scan_intensitySEXP);
+    Rcpp::traits::input_parameter< NumericMatrix >::type rt_ranges(rt_rangesSEXP);
+    Rcpp::traits::input_parameter< NumericMatrix >::type mz_ranges(mz_rangesSEXP);
+    rcpp_result_gen = Rcpp::wrap(extract_eics_cpp(scan_rt, scan_mz, scan_intensity, rt_ranges, mz_ranges));
+    return rcpp_result_gen;
+END_RCPP
+}
 // match_edge_cpp
 DataFrame match_edge_cpp(double temp_fg, NumericVector temp_mz_list, double mz_tol_ppm, double mz_tol_abs, NumericVector temp_RT_list, double temp_deltaRT);
 RcppExport SEXP _OptiLCMS_match_edge_cpp(SEXP temp_fgSEXP, SEXP temp_mz_listSEXP, SEXP mz_tol_ppmSEXP, SEXP mz_tol_absSEXP, SEXP temp_RT_listSEXP, SEXP temp_deltaRTSEXP) {
@@ -1016,6 +1043,7 @@ BEGIN_RCPP
 END_RCPP
 }
 
+RcppExport SEXP R_set_obiwarp(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP binYonX(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP binYonX_multi(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP breaks_on_nBins(SEXP, SEXP, SEXP, SEXP);
@@ -1026,10 +1054,11 @@ RcppExport SEXP getMZ(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 RcppExport SEXP impute_with_linear_interpolation(SEXP, SEXP);
 RcppExport SEXP impute_with_linear_interpolation_base(SEXP, SEXP, SEXP);
 RcppExport SEXP massifquant(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
-RcppExport SEXP R_set_obiwarp(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 
 static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_DecoSpectra", (DL_FUNC) &_OptiLCMS_DecoSpectra, 9},
+    {"_OptiLCMS_eic_scan_indices_cpp", (DL_FUNC) &_OptiLCMS_eic_scan_indices_cpp, 2},
+    {"_OptiLCMS_extract_eics_cpp", (DL_FUNC) &_OptiLCMS_extract_eics_cpp, 5},
     {"_OptiLCMS_match_edge_cpp", (DL_FUNC) &_OptiLCMS_match_edge_cpp, 6},
     {"_OptiLCMS_Heterodimer_connection_core", (DL_FUNC) &_OptiLCMS_Heterodimer_connection_core, 2},
     {"_OptiLCMS_fast_calculate_formula", (DL_FUNC) &_OptiLCMS_fast_calculate_formula, 3},
@@ -1091,6 +1120,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_RectUnique", (DL_FUNC) &_OptiLCMS_RectUnique, 6},
     {"_OptiLCMS_continuousPtsAboveThreshold", (DL_FUNC) &_OptiLCMS_continuousPtsAboveThreshold, 5},
     {"_OptiLCMS_continuousPtsAboveThresholdIdx", (DL_FUNC) &_OptiLCMS_continuousPtsAboveThresholdIdx, 5},
+    {"R_set_obiwarp",                         (DL_FUNC) &R_set_obiwarp,                         18},
     {"binYonX",                               (DL_FUNC) &binYonX,                               14},
     {"binYonX_multi",                         (DL_FUNC) &binYonX_multi,                         14},
     {"breaks_on_nBins",                       (DL_FUNC) &breaks_on_nBins,                        4},
@@ -1101,7 +1131,6 @@ static const R_CallMethodDef CallEntries[] = {
     {"impute_with_linear_interpolation",      (DL_FUNC) &impute_with_linear_interpolation,       2},
     {"impute_with_linear_interpolation_base", (DL_FUNC) &impute_with_linear_interpolation_base,  3},
     {"massifquant",                           (DL_FUNC) &massifquant,                           14},
-    {"R_set_obiwarp",                         (DL_FUNC) &R_set_obiwarp,                         18},
     {NULL, NULL, 0}
 };
 

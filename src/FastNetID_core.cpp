@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <cmath>
 
@@ -13,6 +14,103 @@ struct Peak {
   double mz;
   double rt;
 };
+
+// [[Rcpp::export]]
+IntegerVector eic_scan_indices_cpp(NumericVector scan_rt, NumericMatrix rt_ranges) {
+  if (rt_ranges.ncol() != 2) stop("EIC retention-time ranges must have two columns.");
+  std::vector<std::pair<double, double> > ranges;
+  for (int i = 0; i < rt_ranges.nrow(); ++i) {
+    double lo = rt_ranges(i, 0), hi = rt_ranges(i, 1);
+    if (!NumericVector::is_na(lo) && !NumericVector::is_na(hi) && lo <= hi)
+      ranges.push_back(std::make_pair(lo, hi));
+  }
+  std::sort(ranges.begin(), ranges.end());
+  std::vector<double> starts, max_ends;
+  for (const auto& range : ranges) {
+    starts.push_back(range.first);
+    max_ends.push_back(max_ends.empty() ? range.second :
+                       std::max(max_ends.back(), range.second));
+  }
+  std::vector<int> indices;
+  for (int i = 0; i < scan_rt.size(); ++i) {
+    if (NumericVector::is_na(scan_rt[i])) continue;
+    auto it = std::upper_bound(starts.begin(), starts.end(), scan_rt[i]);
+    if (it != starts.begin() && scan_rt[i] <= max_ends[it - starts.begin() - 1])
+      indices.push_back(i + 1);
+  }
+  return wrap(indices);
+}
+
+// [[Rcpp::export]]
+List extract_eics_cpp(NumericVector scan_rt, List scan_mz, List scan_intensity,
+                      NumericMatrix rt_ranges, NumericMatrix mz_ranges) {
+  int nscan = scan_rt.size(), npeak = rt_ranges.nrow();
+  if (scan_mz.size() != nscan || scan_intensity.size() != nscan ||
+      rt_ranges.ncol() != 2 || mz_ranges.ncol() != 2 || mz_ranges.nrow() != npeak)
+    stop("Inconsistent scan data or EIC ranges.");
+
+  std::vector<NumericVector> masses, intensities;
+  std::vector<bool> sorted;
+  bool rt_sorted = true;
+  masses.reserve(nscan);
+  intensities.reserve(nscan);
+  sorted.reserve(nscan);
+  for (int i = 0; i < nscan; ++i) {
+    if (!R_FINITE(scan_rt[i]) || (i > 0 && scan_rt[i] < scan_rt[i - 1]))
+      rt_sorted = false;
+    NumericVector mz = scan_mz[i], intensity = scan_intensity[i];
+    if (mz.size() != intensity.size()) stop("Spectrum mz and intensity lengths differ.");
+    bool ordered = true;
+    for (R_xlen_t j = 0; j < mz.size(); ++j) {
+      if (!R_FINITE(mz[j]) || (j > 0 && mz[j] < mz[j - 1])) {
+        ordered = false;
+        break;
+      }
+    }
+    masses.push_back(mz);
+    intensities.push_back(intensity);
+    sorted.push_back(ordered);
+  }
+
+  List result(npeak);
+  for (int p = 0; p < npeak; ++p) {
+    if (p % 128 == 0) Rcpp::checkUserInterrupt();
+    std::vector<double> rt, values;
+    double mz1 = mz_ranges(p, 0), mz2 = mz_ranges(p, 1);
+    double lo = std::min(mz1, mz2), hi = std::max(mz1, mz2);
+    int first = 0, last = nscan;
+    if (rt_sorted && !NumericVector::is_na(rt_ranges(p, 0)) &&
+        !NumericVector::is_na(rt_ranges(p, 1)) && rt_ranges(p, 0) <= rt_ranges(p, 1)) {
+      first = std::lower_bound(scan_rt.begin(), scan_rt.end(), rt_ranges(p, 0)) - scan_rt.begin();
+      last = std::upper_bound(scan_rt.begin(), scan_rt.end(), rt_ranges(p, 1)) - scan_rt.begin();
+    }
+    for (int s = first; s < last; ++s) {
+      if (!(scan_rt[s] >= rt_ranges(p, 0) && scan_rt[s] <= rt_ranges(p, 1)))
+        continue;
+      rt.push_back(scan_rt[s]);
+      long double total = 0;
+      bool matched = false;
+      const NumericVector& mz = masses[s];
+      const NumericVector& intensity = intensities[s];
+      if (!NumericVector::is_na(mz1) && !NumericVector::is_na(mz2)) {
+        R_xlen_t begin = 0, end = mz.size();
+        if (sorted[s]) {
+          begin = std::lower_bound(mz.begin(), mz.end(), lo) - mz.begin();
+          end = std::upper_bound(mz.begin(), mz.end(), hi) - mz.begin();
+        }
+        for (R_xlen_t j = begin; j < end; ++j) {
+          if (mz[j] >= lo && mz[j] <= hi) {
+            matched = true;
+            if (!NumericVector::is_na(intensity[j])) total += intensity[j];
+          }
+        }
+      }
+      values.push_back(matched ? static_cast<double>(total) : NA_REAL);
+    }
+    result[p] = List::create(_["rtime"] = wrap(rt), _["intensity"] = wrap(values));
+  }
+  return result;
+}
 
 // [[Rcpp::export]]
 DataFrame match_edge_cpp(double temp_fg,

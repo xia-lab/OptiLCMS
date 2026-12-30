@@ -5,6 +5,14 @@ DecoSpectra <- function(idx_pg, spectra_eics, peak_ms1, num_scantime, idx_apex_e
     .Call(`_OptiLCMS_DecoSpectra`, idx_pg, spectra_eics, peak_ms1, num_scantime, idx_apex_eic, info_pk_ms1, peakwidth_min, snthr, is_dec_smoothed)
 }
 
+eic_scan_indices_cpp <- function(scan_rt, rt_ranges) {
+    .Call(`_OptiLCMS_eic_scan_indices_cpp`, scan_rt, rt_ranges)
+}
+
+extract_eics_cpp <- function(scan_rt, scan_mz, scan_intensity, rt_ranges, mz_ranges) {
+    .Call(`_OptiLCMS_extract_eics_cpp`, scan_rt, scan_mz, scan_intensity, rt_ranges, mz_ranges)
+}
+
 match_edge_cpp <- function(temp_fg, temp_mz_list, mz_tol_ppm, mz_tol_abs, temp_RT_list, temp_deltaRT) {
     .Call(`_OptiLCMS_match_edge_cpp`, temp_fg, temp_mz_list, mz_tol_ppm, mz_tol_abs, temp_RT_list, temp_deltaRT)
 }

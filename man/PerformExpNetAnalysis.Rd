@@ -31,7 +31,9 @@ The existing analysis output and CSV files are unchanged.
 The validated optimized graph is saved after path annotation. Its vertices
 retain the network attributes and gain a \code{path} attribute containing the
 final annotation. It excludes unknown and isolated features and invalid
-subnetworks, as determined by \code{valid_network()}.
+subnetworks, as determined by \code{valid_network()}. MS1 extracted-ion
+chromatograms use native mass-window matching after reading raw spectra
+with MSnbase.
 }
 \examples{
 \dontrun{
