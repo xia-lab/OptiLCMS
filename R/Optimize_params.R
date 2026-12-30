@@ -750,14 +750,11 @@ ExperimentsCluster_doe <-function(object, object_mslevel,params,
           ) / 1024 / 1024)
       }
       if (.Platform$OS.type == "windows") {
-        memtotal <-
-          ceiling(as.numeric(gsub(
-            "\r", "", gsub(
-              "TotalVisibleMemorySize=",
-              "",
-              system('wmic OS get TotalVisibleMemorySize /Value', intern = TRUE)[3]
-            )
-          )) / 1024 / 1024)
+        # wmic is gone from newer Windows 11: PowerShell is asked, and a computer that answers neither is taken as 8 GB
+        mem_kb <- suppressWarnings(as.numeric(tryCatch(
+          system2("powershell", c("-NoProfile", "-Command", "(Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize"),
+                  stdout = TRUE, stderr = FALSE)[1], error = function(e) NA)))
+        memtotal <- if (is.na(mem_kb)) 8 else ceiling(mem_kb / 1024 / 1024)
       }
       if (data.size < 1) {
         data.size <- 0.5
