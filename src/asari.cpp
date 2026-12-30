@@ -154,7 +154,7 @@ List asariTracks(List spectra, double ppm, double threshold, double height, int 
     ScanCoverage coverage;
     NumericMatrix limits;
     if (windows.isNotNull()) {
-        limits=NumericMatrix(windows);
+        limits=NumericMatrix(windows.get());
         if (limits.nrow()!=spectra.size() || limits.ncol()!=2) stop("Invalid MS1 window dimensions");
         for (int i=0;i<limits.nrow();++i) {
             coverage.lower.push_back(limits(i,0));
