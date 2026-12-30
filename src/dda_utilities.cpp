@@ -1,6 +1,5 @@
 #include "dda_utilities.h"
 #include "entropy.h"
-#include <regex>
 
 double static lambdaEstimator(double x, NumericVector y){
   // This function is used to estimate the lamda value of 
@@ -293,12 +292,21 @@ double get_mass_potassium(){
   return 38.963707;
 }
 
+// Plain character checks, no std::regex here: this runs for every library candidate, and std::regex asks the C library for the sort key of
+// every byte value; in a UTF-8 locale (R's default on Windows since 4.2) Windows answers bytes above 127 with an error value that is read as a
+// size, 2 GB are asked for each time, and the search never ends.
+static bool is_ascii_letter(const string& one){
+  return one.size() == 1 && ((one[0] >= 'A' && one[0] <= 'Z') || (one[0] >= 'a' && one[0] <= 'z'));
+}
+
 vector<int> parse_formula(std::string formula_txt){
   // C H O N P S
   // cout << "formula_txt -> " << formula_txt << endl;
   if((formula_txt.find("[") != -1) || (formula_txt.find("+") != -1) || (formula_txt.find("-") != -1) || (formula_txt.find("(") != -1)){
     //std::replace(formula_txt.begin(), formula_txt.end(), "[", "");
-    formula_txt = std::regex_replace(formula_txt, std::regex("\\[|\\]|\\+|\\-|\\(|\\)"), "");
+    string kept;
+    for(char ch : formula_txt) if(ch != '[' && ch != ']' && ch != '+' && ch != '-' && ch != '(' && ch != ')') kept += ch;
+    formula_txt = kept;
     //formula_txt.replace(formula_txt.find("["), 1, "");
   }
   //cout << "formula_txt -> " << formula_txt << endl;
@@ -307,7 +315,7 @@ vector<int> parse_formula(std::string formula_txt){
   int pos_c = formula_txt.find("C");
   if(pos_c != -1){
     string tmp_c = formula_txt.substr(pos_c+1, 1);
-    bool bl_c = std::regex_match(tmp_c, std::regex("^[A-Za-z]+$"));
+    bool bl_c = is_ascii_letter(tmp_c);
     if(!bl_c & (tmp_c != "")){
       tmp_c = formula_txt.substr(pos_c+1, 3);
       int num_c = std::stoi(tmp_c);
@@ -320,7 +328,7 @@ vector<int> parse_formula(std::string formula_txt){
   int pos_h = formula_txt.find("H");
   if(pos_h != -1){
     string tmp_h = formula_txt.substr(pos_h+1, 1);
-    bool bl_h = std::regex_match(tmp_h, std::regex("^[A-Za-z]+$"));
+    bool bl_h = is_ascii_letter(tmp_h);
     if(!bl_h & (tmp_h != "")){
       tmp_h = formula_txt.substr(pos_h+1, 3);
       int num_h = std::stoi(tmp_h);
@@ -333,7 +341,7 @@ vector<int> parse_formula(std::string formula_txt){
   int pos_o = formula_txt.find("O");
   if(pos_o != -1){
     string tmp_o = formula_txt.substr(pos_o+1, 1);
-    bool bl_o = std::regex_match(tmp_o, std::regex("^[A-Za-z]+$"));
+    bool bl_o = is_ascii_letter(tmp_o);
     if(!bl_o & (tmp_o != "")){
       tmp_o = formula_txt.substr(pos_o+1, 3);
       int num_o = std::stoi(tmp_o);
@@ -345,7 +353,7 @@ vector<int> parse_formula(std::string formula_txt){
   int pos_n = formula_txt.find("N");
   if(pos_n != -1){
     string tmp_n = formula_txt.substr(pos_n+1, 1);
-    bool bl_n = std::regex_match(tmp_n, std::regex("^[A-Za-z]+$"));
+    bool bl_n = is_ascii_letter(tmp_n);
     if(!bl_n & (tmp_n != "")){
       tmp_n = formula_txt.substr(pos_n+1, 3);
       int num_n = std::stoi(tmp_n);
@@ -357,7 +365,7 @@ vector<int> parse_formula(std::string formula_txt){
   int pos_p = formula_txt.find("P");
   if(pos_p != -1){
     string tmp_p = formula_txt.substr(pos_p+1, 1);
-    bool bl_p = std::regex_match(tmp_p, std::regex("^[A-Za-z]+$"));
+    bool bl_p = is_ascii_letter(tmp_p);
     if(!bl_p & (tmp_p != "")){
       tmp_p = formula_txt.substr(pos_p+1, 3);
       int num_p = std::stoi(tmp_p);
@@ -369,7 +377,7 @@ vector<int> parse_formula(std::string formula_txt){
   int pos_s = formula_txt.find("S");
   if(pos_s != -1){
     string tmp_s = formula_txt.substr(pos_s+1, 1);
-    bool bl_s = std::regex_match(tmp_s, std::regex("^[A-Za-z]+$"));
+    bool bl_s = is_ascii_letter(tmp_s);
     if(!bl_s & (tmp_s != "")){
       tmp_s = formula_txt.substr(pos_s+1, 3);
       int num_s = std::stoi(tmp_s);
