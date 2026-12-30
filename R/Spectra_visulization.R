@@ -740,134 +740,300 @@ PlotXIC <-
   }
 
 
-#' @title PlotSpectraInsensityStistics
-#' @description This function is used to do the statistics on the spectra intensity
-#' @param mSet mSet object, usually generated after the peakannotaion finished here.
-#' @param imgName Character, to give the name of BPI figures ploted.
-#' @param format Character, to give the format of BPI figures ploted. Can be "jpeg", "png", "pdf", "svg",
-#'  "tiff" or "ps". Default is "png".
-#' @param dpi Numeric, to define the dpi of the figures. Default is 72.
-#' @param width Numeric, to define the width of the figure. Height = width * 0.618. 
+#' Plot extracted ion chromatograms for an Asari feature
+#'
+#' Plot sample traces and group means after [PerformAsariPeakProfiling()].
+#' The original MS1 files must remain accessible. Annotation is optional.
+#' @param mSet An mSet returned by [PerformAsariPeakProfiling()].
+#' @param featureNum One-based feature row, Asari ID (e.g. "F0"), or
+#'   OptiLCMS row name (e.g. "FT1").
+#' @param sample_labeled,Group_labeled Show profiled peak areas at sample or
+#'   group trace maxima within the peak boundaries.
+#' @param format Image format for file output ("png", "jpeg", "pdf", "svg",
+#'   "tiff" or "ps").
+#' @param dpi Resolution for file output in dots per inch.
+#' @param width,height Dimensions for file output in inches.
+#' @param sample_filled,group_filled Fill under sample or group traces.
+#' @param output_dir Optional existing directory for the sample and group
+#'   figures. Defaults to the active device locally and the working directory
+#'   on the web.
+#' @details Each trace shows the maximum centroid intensity per MS1 scan
+#'   within the profiling ppm tolerance, accounting for sample mass shifts.
+#'   Dashed lines mark the feature boundaries. Raw signal is shown even for
+#'   samples without a detected peak. Group means interpolate the traces on
+#'   a common adjusted time axis. Area labels and coefficients of variation
+#'   use the saved feature areas, including zeros for missing detections.
+#'   Without sample groups all samples form one group.
+#' @return The feature title used in the output filenames, invisibly.
+#' @seealso [PlotXIC()], [PlotAsariSpectraIntensityStatistics()]
+#' @examples
+#' \dontrun{
+#' mSet <- PerformAsariPeakProfiling("path/to/mzML")
+#' PlotAsariXIC(mSet, 1)
+#' PlotAsariXIC(mSet, "F0", output_dir = tempdir(), dpi = 150)
+#' }
 #' @export
-#' @return will return a figure of spectral peak intensity
-#' @importFrom Cairo Cairo
-#' @importFrom graphics par
-#' @importFrom graphics boxplot
-#' @importFrom graphics grid
-#' @import RColorBrewer
-#' @examples 
-#' data(mSet);
-#' newPath <- dir(system.file("mzData", package = "mtbls2"),
-#'                full.names = TRUE, recursive = TRUE)[c(10, 11, 12)]
-#' mSet <- updateRawSpectraPath(mSet, newPath);
-#' PlotSpectraInsensityStistics(mSet);
-
-PlotSpectraInsensityStistics <-
-  function(mSet = NULL,
-           imgName,
-           format = "png",
-           dpi = 72,
-           width = NA) {
-    
-    if(is.null(mSet) & .on.public.web()){
-      load("mSet.rda");
-    } else if(is.null(mSet)) {
-      stop("mSet is missing!")
-    }
-    
-    sample_idx <- mSet@rawOnDisk@phenoData@data[["sample_group"]];
-    
-    sample_num <-
-      mSet@rawOnDisk@phenoData@data[["sample_name"]];
-    
-    if (length(unique(sample_idx)) > 9) {
-      col.fun <-
-        grDevices::colorRampPalette(RColorBrewer::brewer.pal(12, "Set3"))
-      group_colors <- col.fun(length(unique(sample_idx)))
-      
-    } else{
-      group_colors <-
-        paste0(RColorBrewer::brewer.pal(9, "Set1")[seq_along(unique(sample_idx))], "60")
-    }
-    
-    ints <-
-      split(log2(mSet@peakfilling$msFeatureData$chromPeaks[, "into"]),
-            f = mSet@peakfilling$msFeatureData$chromPeaks[, "sample"])
-    
-    if(mSet@params$BlankSub & any(sample_idx == "BLANK")){
-      ints <- ints[names(ints) != 0];
-      sample_num <- sample_num[sample_idx != "BLANK"]
-    }
-    
-    names(ints) <- as.character(sample_num)
-    
-    sample_idx <- as.factor(sample_idx)
-    group_colors <-
-      sapply(
-        seq(length(levels(sample_idx))),
-        FUN = function(x) {
-          rep(group_colors[x], length(sample_idx[sample_idx == levels(sample_idx)[x]]))
+PlotAsariXIC <- function(mSet = NULL, featureNum, sample_labeled = FALSE,
+                         Group_labeled = TRUE, format = "png", dpi = 72,
+                         width = 6, height = width * 1.05, sample_filled = FALSE,
+                         group_filled = TRUE, output_dir = NULL) {
+    web <- .on.public.web()
+    if (is.null(mSet) && web) load("mSet.rda")
+    if (web && is.null(output_dir)) output_dir <- "."
+    if (!is.null(output_dir) && (length(output_dir) != 1L || !dir.exists(output_dir)))
+        stop("output_dir must be an existing directory")
+    if (missing(featureNum)) stop("Specify a feature row or Asari feature ID")
+    x <- .asari_xic_data(mSet, featureNum)
+    f <- x$feature
+    title <- paste0(round(f$mz, 4), "mz@", round(f$rt, 2), "s")
+    draw <- function(plot, type) {
+        if (!is.null(output_dir)) {
+            path <- file.path(output_dir, paste0("EIC_", title, "_", type, "_", dpi, ".", format))
+            Cairo::Cairo(file = path, units = "in", dpi = dpi, width = width,
+                         height = height, type = format, bg = "white")
+            on.exit(grDevices::dev.off())
         }
-      )
-    
-    if(!.on.public.web()){
-      oldpar <- par(no.readonly = TRUE);
-      on.exit(par(oldpar));
+        print(plot)
+    }
+    draw(.asari_xic_plot(x, FALSE, sample_labeled, sample_filled), "sample")
+    draw(.asari_xic_plot(x, TRUE, Group_labeled, group_filled), "group")
+    invisible(title)
+}
+
+.asari_xic_data <- function(mSet, featureNum) {
+    profile <- if (methods::is(mSet, "mSet")) mSet@peakfilling$asari
+    f <- profile$features
+    if (!is.data.frame(f) || !is.matrix(profile$area) || !length(profile$area) ||
+        !identical(rownames(f), rownames(profile$area)) ||
+        identical(mSet@params$asari$workflow, "DIMS"))
+        stop("Run PerformAsariPeakProfiling first. XICs require chromatographic data.")
+    if (is.character(featureNum)) {
+        ids <- c(f$id_number, rownames(f))
+        featureNum <- rep(seq_len(nrow(f)), 2L)[match(featureNum, ids)]
+    }
+    if (length(featureNum) != 1L || !is.numeric(featureNum) || !is.finite(featureNum) ||
+        featureNum < 1 || featureNum > nrow(f) || featureNum != floor(featureNum))
+        stop("Unknown feature. Use a one-based row, Asari ID or feature row name.")
+    f <- f[featureNum, , drop = FALSE]
+    area <- profile$area[featureNum, ]
+    n <- length(area)
+    raw <- mSet@rawOnDisk
+    pd <- Biobase::pData(raw)
+    labels <- colnames(profile$area)
+    if (is.null(labels)) labels <- rownames(pd)
+    unlabelled <- is.na(labels) | !nzchar(labels)
+    labels[unlabelled] <- rownames(pd)[unlabelled]
+    groups <- as.character(pd$sample_group)
+    if (!length(groups)) groups <- rep("All samples", n)
+    groups[is.na(groups) | !nzchar(groups)] <- "Unknown"
+
+    # Alignment vectors are indexed by MS1 scan within each file. MS2 scans
+    # can be interleaved, so indexing the full retention-time column is unsafe.
+    ms1 <- which(MSnbase::msLevel(raw) == 1L)
+    by_file <- split(ms1, factor(MSnbase::fromFile(raw)[ms1], levels = seq_len(n)))
+    times <- mSet@peakRTcorrection$adjustedRT
+    shifts <- profile$mass_shift_ppm
+    ppm <- mSet@params$asari$mz_tolerance_ppm
+    if (nrow(pd) != n || length(times) != n || any(lengths(times) != lengths(by_file)) ||
+        length(shifts) != n || length(ppm) != 1L)
+        stop("Raw MS1 scans and Asari profiling results do not match. Check the raw files.")
+    padding <- min(10, 4 * stats::median(diff(times[[profile$reference]])))
+    bounds <- c(f$rtmin - padding, f$rtmax + padding)
+    keep <- lapply(times, function(t) which(t >= bounds[1] & t <= bounds[2]))
+    scans <- unlist(Map(`[`, by_file, keep), use.names = FALSE)
+    if (!length(scans)) stop("No MS1 scans in the selected feature's retention time range")
+    spectra <- MSnbase::spectra(raw[scans], BPPARAM = BiocParallel::SerialParam())
+    file <- rep(seq_len(n), lengths(keep))
+    center <- f$mz * (1 + shifts * 1e-6)
+    tolerance <- center * ppm * 1e-6
+    intensity <- vapply(seq_along(spectra), function(i) {
+        s <- file[i]
+        spectrum <- spectra[[i]]
+        y <- spectrum@intensity[abs(spectrum@mz - center[s]) <= tolerance[s]]
+        max(0, y[is.finite(y)])
+    }, numeric(1))
+    rt <- unlist(Map(`[`, times, keep), use.names = FALSE)
+    list(feature = f, area = area, labels = make.unique(labels), groups = groups,
+         reference = profile$reference, traces = data.frame(rt = rt, intensity = intensity, file = file))
+}
+
+.asari_xic_plot <- function(x, grouped, labeled, filled) {
+    d <- x$traces
+    f <- x$feature
+    area <- x$area
+    labels <- x$labels
+    if (grouped) {
+        # Use the same time coordinates for each file without extrapolating
+        # signals beyond the measured part of a run.
+        times <- unique(d$rt[d$file == x$reference])
+        if (length(times) < 2L) times <- sort(unique(d$rt))
+        traces <- split(d, factor(d$file, levels = seq_along(labels)))
+        y <- vapply(traces, function(z) {
+            if (length(unique(z$rt)) < 2L)
+                return(z$intensity[match(times, z$rt)])
+            stats::approx(z$rt, z$intensity, xout = times, ties = max)$y
+        }, numeric(length(times)))
+        if (!is.matrix(y)) y <- matrix(y, nrow = length(times))
+        groups <- split(seq_along(labels), factor(x$groups, levels = unique(x$groups)))
+        d <- do.call(rbind, lapply(seq_along(groups), function(j) {
+            mean_y <- rowMeans(y[, groups[[j]], drop = FALSE], na.rm = TRUE)
+            data.frame(rt = times, intensity = mean_y, file = j)
+        }))
+        d <- d[is.finite(d$intensity), ]
+        area <- vapply(groups, function(i) mean(x$area[i]), numeric(1))
+        cv <- vapply(groups, function(i) stats::sd(x$area[i]) / mean(x$area[i]), numeric(1))
+        labels <- ifelse(is.finite(cv), sprintf("%s  (CV %.1f%%)", names(groups), 100 * cv),
+                         names(groups))
+    }
+    d$series <- factor(labels[d$file], levels = labels)
+    rt <- intensity <- series <- label <- NULL
+    colors <- grDevices::hcl.colors(length(labels), "Dark 3")
+    if (length(labels) == 1L) colors <- "#087D82"
+    p <- ggplot(d, aes(rt, intensity, colour = series)) +
+        geom_vline(xintercept = c(f$rtmin, f$rtmax), colour = "#9EABB7", linetype = 2)
+    if (filled)
+        p <- p + geom_area(aes(fill = series), stat = "identity", position = "identity",
+                           alpha = 0.18, colour = NA, show.legend = FALSE)
+    p <- p + geom_line(linewidth = 0.7) +
+        scale_colour_manual(values = colors, drop = FALSE) +
+        scale_fill_manual(values = colors, drop = FALSE) +
+        scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.12))) +
+        labs(title = sprintf("%s    %.4f m/z    %.2f s", f$id_number, f$mz, f$rt),
+             x = "Adjusted retention time (s)", y = if (grouped) "Mean intensity" else "Intensity",
+             colour = if (grouped) "Group" else "Sample") +
+        theme_bw(base_size = 11) +
+        theme(legend.position = "bottom", legend.text = element_text(size = 8),
+              plot.title = element_text(face = "bold", size = 12),
+              panel.grid.minor = element_blank(), panel.grid.major.x = element_blank())
+    if (labeled) {
+        inside <- d[d$rt >= f$rtmin & d$rt <= f$rtmax & d$intensity > 0, ]
+        apex <- inside[order(-inside$intensity), ]
+        apex <- apex[!duplicated(apex$file), ]
+        if (nrow(apex)) {
+            value <- area[apex$file]
+            apex$label <- ifelse(value > 0, sprintf(if (grouped) "Mean area %.2e" else "Area %.2e",
+                                                     value), "No peak called")
+            p <- p + ggrepel::geom_label_repel(data = apex, aes(label = label),
+                      nudge_y = max(d$intensity) * 0.07, size = 3, seed = 1,
+                      show.legend = FALSE)
+        }
+    }
+    p
+}
+
+#' Plot spectral peak intensity distributions by sample
+#'
+#' Draw horizontal boxplots of log2 peak intensities after peak filling.
+#' Box widths reflect the number of peaks in each sample.
+#' @param mSet An mSet with peak filling results.
+#' @param imgName Output filename when running on the web. Local calls draw
+#'   on the active graphics device.
+#' @param format Image format, one of "png", "jpeg", "pdf", "svg", "tiff" or "ps".
+#' @param dpi Image resolution in dots per inch.
+#' @param width Image width in inches. Defaults to 8 for file output.
+#' @return The boxplot statistics, invisibly.
+#' @importFrom Cairo Cairo
+#' @importFrom graphics par boxplot grid
+#' @import RColorBrewer
+#' @seealso [PlotAsariSpectraIntensityStatistics()]
+#' @export
+PlotSpectraIntensityStatistics <- function(mSet = NULL, imgName = NULL, format = "png",
+                                          dpi = 72, width = NA) {
+    web <- .on.public.web()
+    if (is.null(mSet) && web) load("mSet.rda")
+    if (is.null(mSet)) stop("mSet is missing!")
+    pd <- Biobase::pData(mSet@rawOnDisk)
+    peaks <- mSet@peakfilling$msFeatureData$chromPeaks
+    ints <- split(log2(peaks[, "into"]), peaks[, "sample"])
+    if (isTRUE(mSet@params$BlankSub) && any(pd$sample_group %in% "BLANK")) {
+        ints <- ints[names(ints) != "0"]
+        pd <- pd[!pd$sample_group %in% "BLANK", , drop = FALSE]
+    }
+    idx <- as.integer(names(ints))
+    labels <- if (is.null(pd$sample_name)) rownames(pd) else as.character(pd$sample_name)
+    names(ints) <- labels[idx]
+    .plot_intensity_boxes(ints, pd$sample_group[idx], if (web) imgName else NULL,
+                          format, dpi, width)
+}
+
+#' Plot Asari feature intensities by sample
+#'
+#' Draw horizontal boxplots of log2 feature areas directly after
+#' [PerformAsariPeakProfiling()]. Only positive finite values from
+#' `mSet@peakfilling$asari$area` contribute. Zero denotes a missing signal.
+#' Box widths reflect detection counts. Samples keep their matrix order
+#' and share a color when they belong to the same sample group.
+#' @param mSet An mSet returned by [PerformAsariPeakProfiling()].
+#' @param imgName Optional output filename. Omit to draw on the active device.
+#' @inheritParams PlotSpectraIntensityStatistics
+#' @return The boxplot statistics, invisibly.
+#' @examples
+#' \dontrun{
+#' mSet <- PerformAsariPeakProfiling("path/to/mzML")
+#' PlotAsariSpectraIntensityStatistics(mSet)
+#' PlotAsariSpectraIntensityStatistics(mSet, "intensity.png", dpi = 150)
+#' }
+#' @export
+PlotAsariSpectraIntensityStatistics <- function(mSet = NULL, imgName = NULL, format = "png",
+                                               dpi = 72, width = NA) {
+    if (is.null(mSet) && .on.public.web()) load("mSet.rda")
+    area <- if (methods::is(mSet, "mSet")) mSet@peakfilling$asari$area
+    if (!is.matrix(area) || !is.numeric(area) || !length(area))
+        stop("Missing Asari feature areas. Run PerformAsariPeakProfiling first.")
+
+    pd <- Biobase::pData(mSet@rawOnDisk)
+    labels <- colnames(area)
+    if (is.null(labels) && nrow(pd) == ncol(area))
+        labels <- if (is.null(pd$sample_name)) rownames(pd) else as.character(pd$sample_name)
+    if (is.null(labels)) labels <- rep(NA_character_, ncol(area))
+    missing_label <- is.na(labels) | !nzchar(labels)
+    labels[missing_label] <- paste("Sample", which(missing_label))
+    ints <- lapply(seq_len(ncol(area)), function(i) {
+        x <- area[, i]
+        log2(x[is.finite(x) & x > 0])
+    })
+    names(ints) <- labels
+    .plot_intensity_boxes(ints, pd$sample_group, imgName, format, dpi, width)
+}
+
+.plot_intensity_boxes <- function(ints, groups, imgName, format, dpi, width) {
+    if (!any(lengths(ints))) stop("No detected peak intensities to plot.")
+    if (length(groups) != length(ints)) groups <- rep("sample", length(ints))
+    groups <- as.character(groups)
+    groups[is.na(groups) | !nzchar(groups)] <- "unknown"
+    group_id <- match(groups, unique(groups))
+    n <- max(group_id)
+    palette <- if (n > 9L) {
+        grDevices::colorRampPalette(RColorBrewer::brewer.pal(12, "Set3"))(n)
+    } else {
+        paste0(RColorBrewer::brewer.pal(9, "Set1")[seq_len(n)], "60")
     }
 
-    if (.on.public.web()) {
-      Cairo::Cairo(
-        file = imgName,
-        unit = "in",
-        dpi = dpi,
-        width = width,
-        height = length(sample_num) * 0.65 * (width/8),
-        type = format,
-        bg = "white"
-      )
+    if (!is.null(imgName)) {
+        if (is.na(width)) width <- 8
+        Cairo::Cairo(file = imgName, units = "in", dpi = dpi, width = width,
+                     height = max(4, length(ints) * 0.65 * width / 8),
+                     type = format, bg = "white")
+        on.exit(grDevices::dev.off())
+    } else {
+        old <- par(no.readonly = TRUE)
+        on.exit(par(old))
     }
-    
-    #op <- 
-      par(mar = c(3.5, 10, 4, 1.5), xaxt = "s")
-    
-    sampleNMs <- names(ints);
-    len_nms <- nchar(sampleNMs);
-    if(any(len_nms > 15)){
-      names(ints) <- 
-        unname(unlist(sapply(sampleNMs, function(x){
-          LEN_x <- nchar(x);
-          if(LEN_x > 15){
-            substring(x, LEN_x-14,LEN_x)
-          } else {
-            x
-          }
-        })))
-    }
-    
-    boxplot(
-      ints,
-      varwidth = TRUE,
-      col = as.character(unlist(group_colors)),
-      ylab = "",
-      horizontal = TRUE,
-      las = 2,
-      main = expression(log[2] ~ intensity),
-      cex.lab = 0.8,
-      cex.main = 1.25
-    )
-    
-    #title(ylab=expression(log[2]~intensity), line=7.5, cex.lab=1.2)
-    grid(nx = NA, ny = NULL)
-    
-    if (.on.public.web()) {
-      dev.off()
-    }
-  }
-
-
-
-
-
+    labels <- names(ints)
+    short <- substring(labels, pmax(1L, nchar(labels) - 14L))
+    if (anyDuplicated(short)) short <- make.unique(abbreviate(labels, minlength = 12L))
+    label_width <- max(graphics::strwidth(short, units = "inches"))
+    scale <- min(1, par("din")[1] * 0.35 / max(label_width, 0.01))
+    margin <- label_width * scale / par("csi") + 2.2
+    par(mar = c(3.5, margin, 3.5, 1.5))
+    stats <- boxplot(ints, names = short, horizontal = TRUE, varwidth = TRUE,
+                     las = 1, col = palette[group_id], ylab = "", cex.axis = scale,
+                     outcex = 0.65, outcol = "#33333390",
+                     main = expression(log[2] ~ intensity), cex.main = 1.25)
+    grid(nx = NULL, ny = NA, col = "#99999955")
+    stats$names <- labels
+    invisible(stats)
+}
 
 #' @title PlotSpectraPCA
 #' @description This function is used to plot the PCA of all spectra

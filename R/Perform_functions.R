@@ -362,7 +362,7 @@ PerformPeakProfiling <-
       
       if (plotSettings$Plot == TRUE) {
         ### 1. Peak Intensity plotting -----
-        PlotSpectraInsensityStistics(
+        PlotSpectraIntensityStatistics(
           mSet,
           paste0(plotSettings$name_peak_in, ".", plotSettings$format),
           plotSettings$format,
