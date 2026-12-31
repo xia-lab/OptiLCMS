@@ -29,12 +29,24 @@ propagate_heterodimer_core <- function(df_heterodimer, sf, propagation_category,
     .Call(`_OptiLCMS_propagate_heterodimer_core`, df_heterodimer, sf, propagation_category, node_mass, ppm_threshold)
 }
 
-path_annotate <- function(ilp_nodes, solution_index, class_index, canu_met, ilp_edges_anno_met, dis_mat_met, g_annotation, canu_nonmet, ilp_edges_anno_nonmet, dis_mat_nonmet, g_anno_non) {
-    .Call(`_OptiLCMS_path_annotate`, ilp_nodes, solution_index, class_index, canu_met, ilp_edges_anno_met, dis_mat_met, g_annotation, canu_nonmet, ilp_edges_anno_nonmet, dis_mat_nonmet, g_anno_non)
+path_annotate <- function(ilp_nodes, solution_index, class_index, canu_met, ilp_edges_anno_met, dis_mat_met, vertex_met, canu_nonmet, ilp_edges_anno_nonmet, dis_mat_nonmet, vertex_nonmet) {
+    .Call(`_OptiLCMS_path_annotate`, ilp_nodes, solution_index, class_index, canu_met, ilp_edges_anno_met, dis_mat_met, vertex_met, canu_nonmet, ilp_edges_anno_nonmet, dis_mat_nonmet, vertex_nonmet)
 }
 
-path_annotate_met_only <- function(ilp_nodes, solution_index, class_index, canu_met, ilp_edges_anno_met, dis_mat_met, g_annotation) {
-    .Call(`_OptiLCMS_path_annotate_met_only`, ilp_nodes, solution_index, class_index, canu_met, ilp_edges_anno_met, dis_mat_met, g_annotation)
+path_annotate_met_only <- function(ilp_nodes, solution_index, class_index, canu_met, ilp_edges_anno_met, dis_mat_met, vertex_met) {
+    .Call(`_OptiLCMS_path_annotate_met_only`, ilp_nodes, solution_index, class_index, canu_met, ilp_edges_anno_met, dis_mat_met, vertex_met)
+}
+
+netid_zero_to_inf <- function(distances) {
+    invisible(.Call(`_OptiLCMS_netid_zero_to_inf`, distances))
+}
+
+netid_ms2_pair <- function(mz1, inten1, mz2, inten2, precursor1, precursor2, ppm, abs_tol) {
+    .Call(`_OptiLCMS_netid_ms2_pair`, mz1, inten1, mz2, inten2, precursor1, precursor2, ppm, abs_tol)
+}
+
+netid_chromatogram_similarity <- function(node_rt_lists, node_intensity_lists, node1, node2, rt1, rt2, delta, grid_length) {
+    .Call(`_OptiLCMS_netid_chromatogram_similarity`, node_rt_lists, node_intensity_lists, node1, node2, rt1, rt2, delta, grid_length)
 }
 
 aif_fit <- function(targets, low, ms1, high, aif, ppm1, ppm2, scans, sn, shape, rtTol, minFragmentIntensity, singlyCharged, ridge, progress) {

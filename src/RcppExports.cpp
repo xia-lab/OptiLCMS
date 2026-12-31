@@ -114,8 +114,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // path_annotate
-StringVector path_annotate(DataFrame ilp_nodes, double solution_index, double class_index, DataFrame canu_met, DataFrame ilp_edges_anno_met, NumericMatrix dis_mat_met, List g_annotation, DataFrame canu_nonmet, DataFrame ilp_edges_anno_nonmet, NumericMatrix dis_mat_nonmet, List g_anno_non);
-RcppExport SEXP _OptiLCMS_path_annotate(SEXP ilp_nodesSEXP, SEXP solution_indexSEXP, SEXP class_indexSEXP, SEXP canu_metSEXP, SEXP ilp_edges_anno_metSEXP, SEXP dis_mat_metSEXP, SEXP g_annotationSEXP, SEXP canu_nonmetSEXP, SEXP ilp_edges_anno_nonmetSEXP, SEXP dis_mat_nonmetSEXP, SEXP g_anno_nonSEXP) {
+StringVector path_annotate(DataFrame ilp_nodes, double solution_index, double class_index, DataFrame canu_met, DataFrame ilp_edges_anno_met, NumericMatrix dis_mat_met, IntegerVector vertex_met, DataFrame canu_nonmet, DataFrame ilp_edges_anno_nonmet, NumericMatrix dis_mat_nonmet, IntegerVector vertex_nonmet);
+RcppExport SEXP _OptiLCMS_path_annotate(SEXP ilp_nodesSEXP, SEXP solution_indexSEXP, SEXP class_indexSEXP, SEXP canu_metSEXP, SEXP ilp_edges_anno_metSEXP, SEXP dis_mat_metSEXP, SEXP vertex_metSEXP, SEXP canu_nonmetSEXP, SEXP ilp_edges_anno_nonmetSEXP, SEXP dis_mat_nonmetSEXP, SEXP vertex_nonmetSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -125,18 +125,18 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< DataFrame >::type canu_met(canu_metSEXP);
     Rcpp::traits::input_parameter< DataFrame >::type ilp_edges_anno_met(ilp_edges_anno_metSEXP);
     Rcpp::traits::input_parameter< NumericMatrix >::type dis_mat_met(dis_mat_metSEXP);
-    Rcpp::traits::input_parameter< List >::type g_annotation(g_annotationSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type vertex_met(vertex_metSEXP);
     Rcpp::traits::input_parameter< DataFrame >::type canu_nonmet(canu_nonmetSEXP);
     Rcpp::traits::input_parameter< DataFrame >::type ilp_edges_anno_nonmet(ilp_edges_anno_nonmetSEXP);
     Rcpp::traits::input_parameter< NumericMatrix >::type dis_mat_nonmet(dis_mat_nonmetSEXP);
-    Rcpp::traits::input_parameter< List >::type g_anno_non(g_anno_nonSEXP);
-    rcpp_result_gen = Rcpp::wrap(path_annotate(ilp_nodes, solution_index, class_index, canu_met, ilp_edges_anno_met, dis_mat_met, g_annotation, canu_nonmet, ilp_edges_anno_nonmet, dis_mat_nonmet, g_anno_non));
+    Rcpp::traits::input_parameter< IntegerVector >::type vertex_nonmet(vertex_nonmetSEXP);
+    rcpp_result_gen = Rcpp::wrap(path_annotate(ilp_nodes, solution_index, class_index, canu_met, ilp_edges_anno_met, dis_mat_met, vertex_met, canu_nonmet, ilp_edges_anno_nonmet, dis_mat_nonmet, vertex_nonmet));
     return rcpp_result_gen;
 END_RCPP
 }
 // path_annotate_met_only
-StringVector path_annotate_met_only(DataFrame ilp_nodes, double solution_index, double class_index, DataFrame canu_met, DataFrame ilp_edges_anno_met, NumericMatrix dis_mat_met, List g_annotation);
-RcppExport SEXP _OptiLCMS_path_annotate_met_only(SEXP ilp_nodesSEXP, SEXP solution_indexSEXP, SEXP class_indexSEXP, SEXP canu_metSEXP, SEXP ilp_edges_anno_metSEXP, SEXP dis_mat_metSEXP, SEXP g_annotationSEXP) {
+StringVector path_annotate_met_only(DataFrame ilp_nodes, double solution_index, double class_index, DataFrame canu_met, DataFrame ilp_edges_anno_met, NumericMatrix dis_mat_met, IntegerVector vertex_met);
+RcppExport SEXP _OptiLCMS_path_annotate_met_only(SEXP ilp_nodesSEXP, SEXP solution_indexSEXP, SEXP class_indexSEXP, SEXP canu_metSEXP, SEXP ilp_edges_anno_metSEXP, SEXP dis_mat_metSEXP, SEXP vertex_metSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -146,8 +146,54 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< DataFrame >::type canu_met(canu_metSEXP);
     Rcpp::traits::input_parameter< DataFrame >::type ilp_edges_anno_met(ilp_edges_anno_metSEXP);
     Rcpp::traits::input_parameter< NumericMatrix >::type dis_mat_met(dis_mat_metSEXP);
-    Rcpp::traits::input_parameter< List >::type g_annotation(g_annotationSEXP);
-    rcpp_result_gen = Rcpp::wrap(path_annotate_met_only(ilp_nodes, solution_index, class_index, canu_met, ilp_edges_anno_met, dis_mat_met, g_annotation));
+    Rcpp::traits::input_parameter< IntegerVector >::type vertex_met(vertex_metSEXP);
+    rcpp_result_gen = Rcpp::wrap(path_annotate_met_only(ilp_nodes, solution_index, class_index, canu_met, ilp_edges_anno_met, dis_mat_met, vertex_met));
+    return rcpp_result_gen;
+END_RCPP
+}
+// netid_zero_to_inf
+void netid_zero_to_inf(NumericMatrix distances);
+RcppExport SEXP _OptiLCMS_netid_zero_to_inf(SEXP distancesSEXP) {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericMatrix >::type distances(distancesSEXP);
+    netid_zero_to_inf(distances);
+    return R_NilValue;
+END_RCPP
+}
+// netid_ms2_pair
+NumericVector netid_ms2_pair(NumericVector mz1, NumericVector inten1, NumericVector mz2, NumericVector inten2, double precursor1, double precursor2, double ppm, double abs_tol);
+RcppExport SEXP _OptiLCMS_netid_ms2_pair(SEXP mz1SEXP, SEXP inten1SEXP, SEXP mz2SEXP, SEXP inten2SEXP, SEXP precursor1SEXP, SEXP precursor2SEXP, SEXP ppmSEXP, SEXP abs_tolSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< NumericVector >::type mz1(mz1SEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type inten1(inten1SEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type mz2(mz2SEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type inten2(inten2SEXP);
+    Rcpp::traits::input_parameter< double >::type precursor1(precursor1SEXP);
+    Rcpp::traits::input_parameter< double >::type precursor2(precursor2SEXP);
+    Rcpp::traits::input_parameter< double >::type ppm(ppmSEXP);
+    Rcpp::traits::input_parameter< double >::type abs_tol(abs_tolSEXP);
+    rcpp_result_gen = Rcpp::wrap(netid_ms2_pair(mz1, inten1, mz2, inten2, precursor1, precursor2, ppm, abs_tol));
+    return rcpp_result_gen;
+END_RCPP
+}
+// netid_chromatogram_similarity
+NumericVector netid_chromatogram_similarity(List node_rt_lists, List node_intensity_lists, IntegerVector node1, IntegerVector node2, NumericVector rt1, NumericVector rt2, double delta, int grid_length);
+RcppExport SEXP _OptiLCMS_netid_chromatogram_similarity(SEXP node_rt_listsSEXP, SEXP node_intensity_listsSEXP, SEXP node1SEXP, SEXP node2SEXP, SEXP rt1SEXP, SEXP rt2SEXP, SEXP deltaSEXP, SEXP grid_lengthSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< List >::type node_rt_lists(node_rt_listsSEXP);
+    Rcpp::traits::input_parameter< List >::type node_intensity_lists(node_intensity_listsSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type node1(node1SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type node2(node2SEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type rt1(rt1SEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type rt2(rt2SEXP);
+    Rcpp::traits::input_parameter< double >::type delta(deltaSEXP);
+    Rcpp::traits::input_parameter< int >::type grid_length(grid_lengthSEXP);
+    rcpp_result_gen = Rcpp::wrap(netid_chromatogram_similarity(node_rt_lists, node_intensity_lists, node1, node2, rt1, rt2, delta, grid_length));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -1065,6 +1111,9 @@ static const R_CallMethodDef CallEntries[] = {
     {"_OptiLCMS_propagate_heterodimer_core", (DL_FUNC) &_OptiLCMS_propagate_heterodimer_core, 5},
     {"_OptiLCMS_path_annotate", (DL_FUNC) &_OptiLCMS_path_annotate, 11},
     {"_OptiLCMS_path_annotate_met_only", (DL_FUNC) &_OptiLCMS_path_annotate_met_only, 7},
+    {"_OptiLCMS_netid_zero_to_inf", (DL_FUNC) &_OptiLCMS_netid_zero_to_inf, 1},
+    {"_OptiLCMS_netid_ms2_pair", (DL_FUNC) &_OptiLCMS_netid_ms2_pair, 8},
+    {"_OptiLCMS_netid_chromatogram_similarity", (DL_FUNC) &_OptiLCMS_netid_chromatogram_similarity, 8},
     {"_OptiLCMS_aif_fit", (DL_FUNC) &_OptiLCMS_aif_fit, 15},
     {"_OptiLCMS_aif_sample_cor", (DL_FUNC) &_OptiLCMS_aif_sample_cor, 7},
     {"_OptiLCMS_aif_pool", (DL_FUNC) &_OptiLCMS_aif_pool, 12},

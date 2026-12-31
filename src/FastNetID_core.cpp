@@ -1,5 +1,7 @@
 #include <Rcpp.h>
+#include <R_ext/BLAS.h>
 #include <algorithm>
+#include <cstring>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -283,214 +285,108 @@ List Heterodimer_connection_core(List pgroup, double ppm) {
   return(res);
 }
 
-List formula_core (StringVector formulas, int sign) {
-  
-  List res;
-  
-  for(int i = 0; i < formulas.size(); i++) {
-    
-    String fml = formulas[i];
-    fml.replace_all("D", "[2]H");
-    std::string fmls = fml.get_cstring();
-    
-    int ende2 = fmls.length();
-    std::vector<std::string> element2;
-    std::vector<int> number2;
-    int j = 0;
-    vector<std::string> NumCharVec = {"-", ".", "0", "1",
-                                      "2", "3", "4", "5", 
-                                      "6", "7", "8", "9"};
-    
-    int b, k, m;
-    
-    while (j <= ende2-1) {
-      
-      // 1st if condition
-      if(fmls.substr(j,1) == "[") {
-        b = j;
-        
-        while (fmls.substr(j,1) != "]") {
-          j++;
-        }
-        k = j;
-        
-        while (std::find(NumCharVec.begin(), NumCharVec.end(), fmls.substr(j,1)) == NumCharVec.end()) {
-          j++;
-        }
-        m = j -1;
-        
-        element2.push_back(fmls.substr(b, m-b+1));
-      }
-      
-      // 2nd if condition
-      if(std::find(NumCharVec.begin(), NumCharVec.end(), fmls.substr(j,1)) == NumCharVec.end()) {
-        k = j;
-        while (std::find(NumCharVec.begin(), NumCharVec.end(), fmls.substr(j,1)) == NumCharVec.end()) {
-          j++;
-        }
-        
-        m = j -1;
-        j--;
-        element2.push_back(fmls.substr(k, m-k+1));
-      }
-      
-      // 3rd if condition
-      if(std::find(NumCharVec.begin(), NumCharVec.end(), fmls.substr(j,1)) != NumCharVec.end()) {
-        k = j;
-        
-        while (std::find(NumCharVec.begin(), NumCharVec.end(), fmls.substr(j,1)) != NumCharVec.end()) {
-          j++;
-        }
-        
-        m = j -1;
-        j--;
-        
-        string tmpnum = fmls.substr(k, m-k+1);
-        int thisnum = stoi(tmpnum)*sign;
-        
-        number2.push_back(thisnum);
-      }
-      j++;
-    }
-    
-    res.push_back(List::create(_["element2"] = element2, 
-                               _["number2"]  = number2));
-    
+struct ParsedFormula {
+  std::vector<std::string> elements;
+  std::vector<int> counts;
+};
+
+static ParsedFormula parse_formula(SEXP formula, int sign) {
+  const char* raw = CHAR(formula);
+  std::string text;
+  for (; *raw; ++raw) {
+    if (*raw == 'D') text += "[2]H";
+    else text += *raw;
   }
-  
-  return(res);
+  const size_t size = text.size();
+  // Reading past the end of a malformed formula (e.g. without a trailing count) is an error.
+  auto at = [&](size_t i) -> char {
+    if (i > size) stop("Invalid chemical formula: %s", CHAR(formula));
+    return i == size ? '\0' : text[i];
+  };
+  auto numeric = [&](size_t i) {
+    char c = at(i);
+    return c == '-' || c == '.' || (c >= '0' && c <= '9');
+  };
+  ParsedFormula parsed;
+  size_t j = 0;
+  while (j < size) {
+    if (at(j) == '[') {
+      size_t begin = j;
+      while (at(j) != ']') ++j;
+      while (!numeric(j)) ++j;
+      parsed.elements.push_back(text.substr(begin, j - begin));
+    }
+    if (!numeric(j)) {
+      size_t begin = j;
+      while (!numeric(j)) ++j;
+      parsed.elements.push_back(text.substr(begin, j - begin));
+      --j;
+    }
+    if (numeric(j)) {
+      size_t begin = j;
+      while (numeric(j)) ++j;
+      parsed.counts.push_back(std::stoi(text.substr(begin, j - begin)) * sign);
+      --j;
+    }
+    ++j;
+  }
+  if (parsed.counts.size() != parsed.elements.size())
+    stop("Invalid chemical formula: %s", CHAR(formula));
+  return parsed;
 }
 
-bool is_negative(int element){
-  return (element < 0);
-}
-
-IntegerVector eleCount_sort(IntegerVector x, StringVector y) {
-  IntegerVector idx = seq_along(x) - 1;
-  std::sort(idx.begin(), idx.end(), [&](int i, int j){
-    String ss = y[i];
-    string sss = ss.get_cstring();
-    
-    String xx = y[j];
-    string xxx = xx.get_cstring();
-    bool res = 0;
-    if(sss.substr(0,1) == "[" && xxx.substr(0,1) != "[") {
-      res = 1;
-      return res;
-    } else if (sss.substr(0,1) != "[" && xxx.substr(0,1) == "[") {
-      res = 0;
-      return res;
+// Adds a transformation to a formula; isotopes ("[..]X") are written first.
+static std::string combine_formula(const ParsedFormula& base, const ParsedFormula& change,
+                                   std::vector<std::string>& elements,
+                                   std::vector<int>& counts, std::vector<int>& order) {
+  elements = base.elements;
+  counts = base.counts;
+  const size_t nbase = elements.size();
+  for (size_t e = 0; e < change.elements.size(); ++e) {
+    size_t hit = std::find(elements.begin(), elements.end(), change.elements[e]) - elements.begin();
+    if (hit < nbase) counts[hit] += change.counts[e];
+    else {
+      elements.push_back(change.elements[e]);
+      counts.push_back(change.counts[e]);
     }
-    return y[i] < y[j];
   }
-  );
-  return x[idx];
-}
-
-StringVector element_sort (StringVector y) {
-  IntegerVector idx = seq_len(y.length()) - 1;
-  std::sort(idx.begin(), idx.end(), [&](int i, int j){
-    String ss = y[i];
-    string sss = ss.get_cstring();
-    
-    String xx = y[j];
-    string xxx = xx.get_cstring();
-    bool res = 0;
-    if(sss.substr(0,1) == "[" && xxx.substr(0,1) != "[") {
-      res = 1;
-      return res;
-    } else if (sss.substr(0,1) != "[" && xxx.substr(0,1) == "[") {
-      res = 0;
-      return res;
-    }
-    return y[i] < y[j];
+  order.resize(elements.size());
+  for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+  std::sort(order.begin(), order.end(), [&](int i, int j) {
+    bool isotope_i = !elements[i].empty() && elements[i][0] == '[';
+    bool isotope_j = !elements[j].empty() && elements[j][0] == '[';
+    if (isotope_i != isotope_j) return isotope_i;
+    return std::strcmp(elements[i].c_str(), elements[j].c_str()) < 0;
+  });
+  std::string result;
+  for (int i : order) {
+    if (counts[i] == 0) continue;
+    result += elements[i];
+    result += std::to_string(counts[i]);
   }
-  );
-  return y[idx];
+  return result;
 }
 
 // [[Rcpp::export]]
 StringVector fast_calculate_formula (StringVector formular1, StringVector transformulas, int sign) {
   // This function is designed to speed up "my_calculate_formula" from lc8
-  
-  int signNum = sign;
-  List formulaList1 = formula_core(formular1, sign = 1);
-  List formulaList2 = formula_core(transformulas, sign = signNum);
-  
-  int nrow = formulaList1.length();
-  int ncol = formulaList2.length();
-  
-  StringMatrix formula_mat (nrow, ncol);
-  LogicalMatrix valid_mat (nrow, ncol);
-  
-  StringVector res;
-  
-  for (int r = 0; r < nrow; r++) {
-    List lst1 = as<List>(formulaList1[r]);
-    StringVector elements1 = lst1[0];
-    IntegerVector numbers1 = lst1[1];
-    
-    for (int c = 0; c < ncol; c++) {
-      List lst2 = as<List>(formulaList2[c]);
-      StringVector elements2 = lst2[0];
-      IntegerVector numbers2 = lst2[1];
-      
-      IntegerVector count_all = Rcpp::clone(numbers1);;
-      StringVector elem_all = Rcpp::clone(elements1);
-      
-      int endEleIdx = elem_all.end().index();
-      
-      for(int e =0; e < elements2.size(); e++) {
-        int matchedElement = std::find(elem_all.begin(), elem_all.end(), elements2[e]).index();
-        
-        if(matchedElement < endEleIdx) {
-          count_all[matchedElement] = count_all[matchedElement] + numbers2[e];
-        } else {
-          count_all.push_back(numbers2[e]);
-          elem_all.push_back(elements2[e]);
-        }
-      }
-      
-      if(std::any_of(count_all.begin(), count_all.end(), is_negative)) {
-        valid_mat(r,c) = 0;
-      }
-      
-      count_all = eleCount_sort(count_all,elem_all);
-      elem_all = element_sort(elem_all);
-      
-      String realformula;
-      
-      for(int cc = 0; cc < count_all.size(); cc++){
-        if(count_all[cc] == 0) {
-          count_all.erase(cc);
-          elem_all.erase(cc);
-          cc--;
-          continue;
-        }
-        
-        int count_s = count_all[cc];
-        String ssss = elem_all[cc];
-        realformula = realformula.push_back(ssss).push_back(count_s);
-      }
-      formula_mat(r,c) = realformula;
+  const int nrow = formular1.size(), ncol = transformulas.size();
+  std::vector<ParsedFormula> base, change;
+  base.reserve(nrow);
+  change.reserve(ncol);
+  for (int r = 0; r < nrow; ++r) base.push_back(parse_formula(STRING_ELT(formular1, r), 1));
+  for (int c = 0; c < ncol; ++c) change.push_back(parse_formula(STRING_ELT(transformulas, c), sign));
+
+  StringVector res(static_cast<R_xlen_t>(nrow) * ncol);
+  std::vector<std::string> elements;
+  std::vector<int> counts, order;
+  for (int c = 0; c < ncol; ++c) {
+    for (int r = 0; r < nrow; ++r) {
+      std::string formula = combine_formula(base[r], change[c], elements, counts, order);
+      SET_STRING_ELT(res, r + static_cast<R_xlen_t>(c) * nrow,
+                     Rf_mkCharLen(formula.data(), formula.size()));
     }
-    
-    //if(formular1.size() == 1 && transformulas.size() == 1) {
-    //  res = formula_mat(1,1);
-    //} else {
-    //res = StringVector(formula_mat);
-    //}
   }
-  
-  // for(int rr = 0; rr < nrow; rr++) {
-  //   Rcout << "running here subres  <-- rr " << rr << "\n";
-  //   for(int cl = 0; cl < ncol; cl++) {
-  //     Rcout << "running here subres  <-- cl " << rr << " | "<< cl << "\n";
-  //     String subres = formula_mat(rr,cl);
-  //     res.push_back(subres);
-  //   }
-  // }
-  res = StringVector(formula_mat);
   return(res);
 }
 
@@ -589,138 +485,152 @@ List propagate_heterodimer_core(DataFrame df_heterodimer,
 }
 
 
-int find_int_pos (int num, IntegerVector numVec) {
-  for (int i = 0; i < numVec.length(); i++) {
-    if(numVec[i] == num) {
-      return(i);
+namespace {
+
+// One network (biotransformation or artifact) used to trace annotation paths.
+struct PathGraph {
+  std::vector<int> vertex_ids;
+  std::unordered_map<int, int> vertex_of, column_of, row_of, core_of;
+  std::vector<std::vector<int> > neighbors, edges_from, edges_to;
+  IntegerVector from, to, dir;
+  StringVector cat, linktype, formula1, formula2, core_annotation;
+  NumericMatrix distance;
+  std::vector<int> row_ids;
+
+  PathGraph(DataFrame core, DataFrame edges, NumericMatrix dist,
+            IntegerVector vertices, bool both_directions)
+    : distance(dist) {
+    vertex_ids.assign(vertices.begin(), vertices.end());
+    for (size_t v = 0; v < vertex_ids.size(); ++v) vertex_of.emplace(vertex_ids[v], v);
+
+    IntegerVector core_id = as<IntegerVector>(core[0]);
+    core_annotation = as<StringVector>(core[2]);
+    for (int i = 0; i < core_id.size(); ++i) core_of.emplace(core_id[i], i);
+
+    CharacterVector columns = colnames(dist), rows = rownames(dist);
+    for (int i = 0; i < columns.size(); ++i)
+      column_of.emplace(std::stoi(as<std::string>(columns[i])), i);
+    for (int i = 0; i < rows.size(); ++i) {
+      row_ids.push_back(std::stoi(as<std::string>(rows[i])));
+      row_of.emplace(row_ids.back(), i);
     }
-  }
-  return(-1);
-}
 
-IntegerVector find_int_poss (int num, IntegerVector numVec) {
-  IntegerVector res;
-  for (int i = 0; i < numVec.length(); i++) {
-    if(numVec[i] == num) {
-      res.push_back(i);
+    from = as<IntegerVector>(edges[0]);
+    to = as<IntegerVector>(edges[1]);
+    cat = as<StringVector>(edges[6]);
+    linktype = as<StringVector>(edges[7]);
+    dir = as<IntegerVector>(edges[8]);
+    formula1 = as<StringVector>(edges[10]);
+    formula2 = as<StringVector>(edges[11]);
+
+    neighbors.resize(vertex_ids.size());
+    edges_from.resize(vertex_ids.size());
+    edges_to.resize(vertex_ids.size());
+    for (int e = 0; e < from.size(); ++e) {
+      int a = vertex_of.at(from[e]), b = vertex_of.at(to[e]);
+      edges_from[a].push_back(e);
+      edges_to[b].push_back(e);
+      neighbors[a].push_back(b);
+      if (both_directions) neighbors[b].push_back(a);
     }
+    // igraph visits neighbours in vertex order; BFS ties are broken the same way.
+    for (auto& list : neighbors) std::sort(list.begin(), list.end());
   }
-  return(res);
-}
 
-
-void coreFUN (int i, 
-              StringVector &res,
-              IntegerVector &solRes, 
-              IntegerVector &ilpNodeIdVec,
-              CharacterVector &colNMs,
-              CharacterVector &rowNMs,
-              IntegerVector &core_ilpNIdVec,
-              StringVector &core_annoVec,
-              NumericMatrix &dis_mat,
-              List &g_annotation,
-              Function &f,
-              IntegerVector &IP_edge_From,
-              IntegerVector &IP_edge_To,
-              StringVector &classVec,
-              StringVector &IP_edge_cat,
-              StringVector &IP_edge_linktp,
-              StringVector &IP_edge_fm1,
-              StringVector &IP_edge_fm2,
-              IntegerVector &IP_edge_dir,
-              string igraphmode) {
-  
-  int IlpNodeID = ilpNodeIdVec[i]; // this equals query_ilp_id
-
-  if(std::find(colNMs.begin(), colNMs.end(), IlpNodeID) == colNMs.end()) {
-    res[i] = "not exited in dm";
-    return;
-  }
-  //std::to_string()
-  if(std::find(rowNMs.begin(), rowNMs.end(), IlpNodeID) != rowNMs.end()){
-    int core_pos = find_int_pos(IlpNodeID, core_ilpNIdVec);
-    res[i] = core_annoVec[core_pos];
-    return;
-  }
-  
-  int tmp_pos = std::find(colNMs.begin(), colNMs.end(), IlpNodeID).index();
-  NumericVector v = dis_mat(_, tmp_pos);
-  double dm_min = min(v);
-  double inf = std::numeric_limits<double>::infinity();
-  
-  if(dm_min == inf) {
-    res[i] = "No edge connections.";
-    return;
-  }
-  int np = which_min(v);
-  String parent_selected = rowNMs[np];
-  
-  List path_nodes = f(g_annotation, 
-                      Named("from", parent_selected),
-                      Named("to", std::to_string(IlpNodeID)),
-                      Named("mode", igraphmode),
-                      Named("output", "vpath"));
-  List tmp1 = as<List>(path_nodes[0]);
-  IntegerVector tmp2 = as<IntegerVector>(tmp1[0]);
-  StringVector tmp3 = tmp2.names();
-  IntegerVector ilp_node_path(tmp3.size());
-  for(int j = 0; j < tmp3.size(); j++){
-    String tmp4 = tmp3[j];
-    ilp_node_path[j] = stoi(tmp4.get_cstring());
-  }
-  
-  int corePos = find_int_pos(ilp_node_path[0], core_ilpNIdVec);
-  
-  String temp_core = core_annoVec[corePos];
-  String transform_path;
-  int dir = 0;
-  
-  for(int k =0; k < ilp_node_path.size()-1; k++) {
-    IntegerVector resFrom = find_int_poss(ilp_node_path[k], IP_edge_From);
-    IntegerVector resTo = find_int_poss(ilp_node_path[k+1], IP_edge_To);
-    IntegerVector resposs = intersect(resFrom, resTo);
-    resposs = resposs.sort();
-    
-    if(resposs.size() > 0) {
-      dir = IP_edge_dir[resposs[0]];
-    } else if(resposs.size() == 0) {
-      resFrom = find_int_poss(ilp_node_path[k], IP_edge_To);
-      resTo = find_int_poss(ilp_node_path[k+1], IP_edge_From);
-      resposs = intersect(resFrom, resTo);
-      dir = -1;
-    }
-    
-    string temp_sign;
-    if(classVec[i] == "Artifact") {
-      if(IP_edge_cat[resposs[0]] == "Oligomer") {
-        temp_sign = "*";
-      } else if (IP_edge_cat[resposs[0]] == "Multicharge") {
-        temp_sign = "/";
-      } else if (IP_edge_cat[resposs[0]] == "Heterodimer") {
-        temp_sign = "+ Peak";
-      } else if (dir == 1) {
-        temp_sign = "+";
-      } else if (dir == -1){
-        temp_sign = "-";
+  std::vector<int> breadth_first(int source) const {
+    std::vector<int> parent(vertex_ids.size(), -1), queue(1, source);
+    parent[source] = source;
+    for (size_t head = 0; head < queue.size(); ++head) {
+      int v = queue[head];
+      for (int next : neighbors[v]) {
+        if (parent[next] >= 0) continue;
+        parent[next] = v;
+        queue.push_back(next);
       }
-    } else {
-      temp_sign = (dir == 1) ? "+" : "-";
     }
-    
-    String temp_linktype = IP_edge_linktp[resposs[0]];
-    String temp_formula = (dir == 1) ? IP_edge_fm2[resposs[0]] : IP_edge_fm1[resposs[0]];
-    
-    string seperator = " ";
-    transform_path =
-      transform_path.get_cstring() + seperator +
-      temp_sign + seperator +
-      temp_linktype.get_cstring() + seperator + "-> " + 
-      temp_formula.get_cstring();
+    return parent;
   }
-  string reso = transform_path.get_cstring();
-  string resx= temp_core.get_cstring() + reso;
-  res[i] = resx;
-  
+
+  std::string describe(const std::vector<int>& path, bool artifact) const {
+    std::string result = CHAR(STRING_ELT(core_annotation, core_of.at(vertex_ids[path[0]])));
+    int direction = 0;
+    for (size_t k = 0; k + 1 < path.size(); ++k) {
+      int a = path[k], b = path[k + 1], edge = -1;
+      for (int e : edges_from[a]) {
+        if (vertex_of.at(to[e]) == b) { edge = e; break; }
+      }
+      if (edge >= 0) {
+        direction = dir[edge];
+      } else {
+        IntegerVector incoming(edges_to[a].begin(), edges_to[a].end());
+        IntegerVector outgoing(edges_from[b].begin(), edges_from[b].end());
+        IntegerVector shared = intersect(incoming, outgoing);
+        if (shared.size() == 0) stop("Missing edge along an annotation path.");
+        edge = shared[0];
+        direction = -1;
+      }
+
+      std::string sign;
+      if (!artifact) sign = direction == 1 ? "+" : "-";
+      else if (cat[edge] == "Oligomer") sign = "*";
+      else if (cat[edge] == "Multicharge") sign = "/";
+      else if (cat[edge] == "Heterodimer") sign = "+ Peak";
+      else if (direction == 1) sign = "+";
+      else if (direction == -1) sign = "-";
+
+      result += " " + sign + " " + CHAR(STRING_ELT(linktype, edge)) + " -> " +
+        CHAR(STRING_ELT(direction == 1 ? formula2 : formula1, edge));
+    }
+    return result;
+  }
+
+  // Fills res for the requested rows, running one search per source vertex.
+  void annotate(const std::vector<int>& rows, const IntegerVector& ids,
+                bool artifact, StringVector& res) const {
+    std::unordered_map<int, std::vector<int> > by_source;
+    for (int i : rows) {
+      int id = ids[i];
+      auto column = column_of.find(id);
+      if (column == column_of.end()) {
+        res[i] = "not exited in dm";
+        continue;
+      }
+      if (row_of.count(id)) {
+        res[i] = STRING_ELT(core_annotation, core_of.at(id));
+        continue;
+      }
+      NumericMatrix::ConstColumn values = distance(_, column->second);
+      double best = R_PosInf;
+      int nearest = -1;
+      for (int r = 0; r < values.size(); ++r) {
+        if (values[r] < best) { best = values[r]; nearest = r; }
+      }
+      if (nearest < 0) {
+        res[i] = "No edge connections.";
+        continue;
+      }
+      by_source[vertex_of.at(row_ids[nearest])].push_back(i);
+    }
+
+    std::vector<int> path;
+    for (const auto& group : by_source) {
+      Rcpp::checkUserInterrupt();
+      std::vector<int> parent = breadth_first(group.first);
+      for (int i : group.second) {
+        int v = vertex_of.at(ids[i]);
+        if (parent[v] < 0) stop("An annotation path could not be traced.");
+        path.assign(1, v);
+        while (v != group.first) {
+          v = parent[v];
+          path.push_back(v);
+        }
+        std::reverse(path.begin(), path.end());
+        res[i] = describe(path, artifact);
+      }
+    }
+  }
+};
+
 }
 
 // [[Rcpp::export]]
@@ -730,100 +640,28 @@ StringVector path_annotate(DataFrame ilp_nodes,
                                 DataFrame canu_met, //core_annotation_unique_*
                                 DataFrame ilp_edges_anno_met, //ilp_edges_annotate_*
                                 NumericMatrix dis_mat_met,
-                                List g_annotation,
+                                IntegerVector vertex_met,
                                 DataFrame canu_nonmet, //core_annotation_unique_*
                                 DataFrame ilp_edges_anno_nonmet, //ilp_edges_annotate_*
                                 NumericMatrix dis_mat_nonmet,
-                                List g_anno_non) {
+                                IntegerVector vertex_nonmet) {
   
   IntegerVector solRes = as<IntegerVector>(ilp_nodes[solution_index]);
   IntegerVector ilpNodeIdVec = as<IntegerVector>(ilp_nodes[0]);
   StringVector classVec = as<StringVector>(ilp_nodes[class_index]);
   StringVector res(solRes.length());
-  
-  // for met
-  IntegerVector core_ilpNIdVec1 = as<IntegerVector>(canu_met[0]);
-  StringVector core_annoVec1 = as<StringVector>(canu_met[2]);
-  
-  CharacterVector colNMs1 = colnames(dis_mat_met);
-  CharacterVector rowNMs1 = rownames(dis_mat_met);
-  
-  IntegerVector IP_edge_From1 = as<IntegerVector>(ilp_edges_anno_met[0]);
-  IntegerVector IP_edge_To1 = as<IntegerVector>(ilp_edges_anno_met[1]);
-  IntegerVector IP_edge_dir1 = as<IntegerVector>(ilp_edges_anno_met[8]);
-  StringVector IP_edge_linktp1 = as<StringVector>(ilp_edges_anno_met[7]);
-  StringVector IP_edge_fm1_1 = as<StringVector>(ilp_edges_anno_met[10]);
-  StringVector IP_edge_fm2_1 = as<StringVector>(ilp_edges_anno_met[11]);
-  StringVector IP_edge_cat1 = as<StringVector>(ilp_edges_anno_met[6]);
-  
-  // for nonmet
-  IntegerVector core_ilpNIdVec2 = as<IntegerVector>(canu_nonmet[0]);
-  StringVector core_annoVec2 = as<StringVector>(canu_nonmet[2]);
-  
-  CharacterVector colNMs2 = colnames(dis_mat_nonmet);
-  CharacterVector rowNMs2 = rownames(dis_mat_nonmet);
-  
-  IntegerVector IP_edge_From2 = as<IntegerVector>(ilp_edges_anno_nonmet[0]);
-  IntegerVector IP_edge_To2 = as<IntegerVector>(ilp_edges_anno_nonmet[1]);
-  IntegerVector IP_edge_dir2 = as<IntegerVector>(ilp_edges_anno_nonmet[8]);
-  StringVector IP_edge_linktp2 = as<StringVector>(ilp_edges_anno_nonmet[7]);
-  StringVector IP_edge_fm1_2 = as<StringVector>(ilp_edges_anno_nonmet[10]);
-  StringVector IP_edge_fm2_2 = as<StringVector>(ilp_edges_anno_nonmet[11]);
-  StringVector IP_edge_cat2 = as<StringVector>(ilp_edges_anno_nonmet[6]);
-  
-  // igraph FUN
-  Environment pkg = Environment::namespace_env("igraph");
-  Function f = pkg["shortest_paths"];
-  
+
+  std::vector<int> met, artifact;
   for(int i = 0; i < solRes.size(); i++) {
     if(solRes[i] == 0) {continue;}
-    if(classVec[i] == "Metabolite" || classVec[i] == "Putative metabolite") {
-      coreFUN(i, 
-              res,
-              solRes, 
-              ilpNodeIdVec,
-              colNMs1,
-              rowNMs1,
-              core_ilpNIdVec1,
-              core_annoVec1,
-              dis_mat_met,
-              g_annotation,
-              f,
-              IP_edge_From1,
-              IP_edge_To1,
-              classVec,
-              IP_edge_cat1,
-              IP_edge_linktp1,
-              IP_edge_fm1_1,
-              IP_edge_fm2_1,
-              IP_edge_dir1,
-              "all");
-    } else if (classVec[i] == "Artifact") {
-      coreFUN(i, 
-              res,
-              solRes, 
-              ilpNodeIdVec,
-              colNMs2,
-              rowNMs2,
-              core_ilpNIdVec2,
-              core_annoVec2,
-              dis_mat_nonmet,
-              g_anno_non,
-              f,
-              IP_edge_From2,
-              IP_edge_To2,
-              classVec,
-              IP_edge_cat2,
-              IP_edge_linktp2,
-              IP_edge_fm1_2,
-              IP_edge_fm2_2,
-              IP_edge_dir2,
-              "out");
-    } else {
-      res[i] = "Unknown";
-    }
+    if(classVec[i] == "Metabolite" || classVec[i] == "Putative metabolite") met.push_back(i);
+    else if (classVec[i] == "Artifact") artifact.push_back(i);
+    else res[i] = "Unknown";
   }
-  
+  PathGraph(canu_met, ilp_edges_anno_met, dis_mat_met, vertex_met, true)
+    .annotate(met, ilpNodeIdVec, false, res);
+  PathGraph(canu_nonmet, ilp_edges_anno_nonmet, dis_mat_nonmet, vertex_nonmet, false)
+    .annotate(artifact, ilpNodeIdVec, true, res);
   return res;
 }
 
@@ -834,64 +672,339 @@ StringVector path_annotate_met_only(DataFrame ilp_nodes,
                                 DataFrame canu_met, //core_annotation_unique_*
                                 DataFrame ilp_edges_anno_met, //ilp_edges_annotate_*
                                 NumericMatrix dis_mat_met,
-                                List g_annotation) {
+                                IntegerVector vertex_met) {
   
   IntegerVector solRes = as<IntegerVector>(ilp_nodes[solution_index]);
   IntegerVector ilpNodeIdVec = as<IntegerVector>(ilp_nodes[0]);
   StringVector classVec = as<StringVector>(ilp_nodes[class_index]);
   StringVector res(solRes.length());
-  
-  // for met
-  IntegerVector core_ilpNIdVec1 = as<IntegerVector>(canu_met[0]);
-  StringVector core_annoVec1 = as<StringVector>(canu_met[2]);
-  
-  CharacterVector colNMs1 = colnames(dis_mat_met);
-  CharacterVector rowNMs1 = rownames(dis_mat_met);
-  
-  IntegerVector IP_edge_From1 = as<IntegerVector>(ilp_edges_anno_met[0]);
-  IntegerVector IP_edge_To1 = as<IntegerVector>(ilp_edges_anno_met[1]);
-  IntegerVector IP_edge_dir1 = as<IntegerVector>(ilp_edges_anno_met[8]);
-  StringVector IP_edge_linktp1 = as<StringVector>(ilp_edges_anno_met[7]);
-  StringVector IP_edge_fm1_1 = as<StringVector>(ilp_edges_anno_met[10]);
-  StringVector IP_edge_fm2_1 = as<StringVector>(ilp_edges_anno_met[11]);
-  StringVector IP_edge_cat1 = as<StringVector>(ilp_edges_anno_met[6]);
-  
-    
-  // igraph FUN
-  Environment pkg = Environment::namespace_env("igraph");
-  Function f = pkg["shortest_paths"];
-  
+
+  std::vector<int> met;
   for(int i = 0; i < solRes.size(); i++) {
     if(solRes[i] == 0) {continue;}
-    if(classVec[i] == "Metabolite" || classVec[i] == "Putative metabolite") {
-      coreFUN(i, 
-              res,
-              solRes, 
-              ilpNodeIdVec,
-              colNMs1,
-              rowNMs1,
-              core_ilpNIdVec1,
-              core_annoVec1,
-              dis_mat_met,
-              g_annotation,
-              f,
-              IP_edge_From1,
-              IP_edge_To1,
-              classVec,
-              IP_edge_cat1,
-              IP_edge_linktp1,
-              IP_edge_fm1_1,
-              IP_edge_fm2_1,
-              IP_edge_dir1,
-              "all");
-    } else if (classVec[i] == "Artifact") {
-      continue;
-    } else {
-      res[i] = "Unknown";
-    }
+    if(classVec[i] == "Metabolite" || classVec[i] == "Putative metabolite") met.push_back(i);
+    else if (classVec[i] != "Artifact") res[i] = "Unknown";
   }
-  
+  PathGraph(canu_met, ilp_edges_anno_met, dis_mat_met, vertex_met, true)
+    .annotate(met, ilpNodeIdVec, false, res);
   return res;
 }
 
+namespace {
+
+typedef std::vector<double> Values;
+
+double at_or_na(const Values& x, size_t i) { return i < x.size() ? x[i] : NA_REAL; }
+
+struct MergedSpectra {
+  Values first, second;
+};
+
+bool is_new_peak(double previous, double mz, double ppm, double abs_tol) {
+  return mz - previous > previous * ppm && mz - previous > abs_tol;
+}
+
+// Positional merge of two spectra (mergeMzIntensity); false where that routine fails.
+bool merge_positional(const Values& mz1, const Values& int1, const Values& mz2,
+                      const Values& int2, double ppm, double abs_tol, MergedSpectra& out) {
+  Values all;
+  all.reserve(mz1.size() + mz2.size());
+  for (double v : mz1) if (!ISNAN(v)) all.push_back(v);
+  for (double v : mz2) if (!ISNAN(v)) all.push_back(v);
+  const size_t n = all.size();
+  if (n < 2) return false;
+  std::sort(all.begin(), all.end());
+  std::vector<int> group(n, 0);
+  for (size_t k = 1; k < n; ++k)
+    group[k] = group[k - 1] + is_new_peak(all[k - 1], all[k], ppm, abs_tol);
+  const size_t ngroup = group[n - 1] + 1;
+  out.first.assign(ngroup, 0);
+  out.second.assign(ngroup, 0);
+
+  size_t i = 0, j = 0, k = 1, row = 0;
+  while (k < n) {
+    if (row >= ngroup) return false;
+    if (group[k] == group[k - 1]) {
+      out.first[row] = at_or_na(int1, i);
+      out.second[row] = at_or_na(int2, j);
+      ++i; ++j; k += 2;
+    } else if (ISNAN(at_or_na(mz1, i))) {
+      out.second[row] = at_or_na(int2, j);
+      ++j; ++k;
+    } else if (mz1[i] == all[k - 1]) {
+      out.first[row] = at_or_na(int1, i);
+      ++i; ++k;
+    } else {
+      out.second[row] = at_or_na(int2, j);
+      ++j; ++k;
+    }
+    ++row;
+  }
+  if (!ISNAN(at_or_na(mz1, i))) {
+    if (row >= ngroup) return false;
+    out.first[row] = at_or_na(int1, i);
+  }
+  if (!ISNAN(at_or_na(mz2, j))) {
+    if (row >= ngroup) return false;
+    out.second[row] = at_or_na(int2, j);
+  }
+  return true;
+}
+
+// Group maxima over the union of both spectra (mergeMzIntensity_backup).
+void merge_grouped(const Values& mz1, const Values& int1, const Values& mz2,
+                   const Values& int2, double ppm, double abs_tol, MergedSpectra& out) {
+  struct Point { double mz, intensity; int side; };
+  std::vector<Point> points;
+  points.reserve(mz1.size() + mz2.size());
+  for (size_t i = 0; i < mz1.size(); ++i) points.push_back({mz1[i], int1[i], 0});
+  for (size_t i = 0; i < mz2.size(); ++i) points.push_back({mz2[i], int2[i], 1});
+  for (const Point& p : points)
+    if (ISNAN(p.mz)) stop("Missing m/z value in an MS2 spectrum.");
+  std::stable_sort(points.begin(), points.end(),
+                   [](const Point& a, const Point& b) { return a.mz < b.mz; });
+  out.first.clear();
+  out.second.clear();
+  double best[2] = {0, 0};
+  bool seen[2] = {false, false};
+  for (size_t k = 0; k < points.size(); ++k) {
+    if (k > 0 && is_new_peak(points[k - 1].mz, points[k].mz, ppm, abs_tol)) {
+      out.first.push_back(best[0]);
+      out.second.push_back(best[1]);
+      best[0] = best[1] = 0;
+      seen[0] = seen[1] = false;
+    }
+    const int side = points[k].side;
+    const double value = ISNAN(points[k].intensity) ? 0 : points[k].intensity;
+    if (!seen[side] || value > best[side]) best[side] = value;
+    seen[side] = true;
+  }
+  out.first.push_back(best[0]);
+  out.second.push_back(best[1]);
+}
+
+double entropy_of(const Values& x) {
+  double sum = 0;
+  for (double v : x) {
+    const double term = v > 0 ? v * std::log(v) : 0;
+    sum += term;
+  }
+  return -sum;
+}
+
+void scale_to_sum(Values& x) {
+  double total = 0;
+  for (double v : x) total += v;
+  for (double& v : x) v /= total;
+}
+
+// Score_merge_MS2_entropy, including the entropy weighting of cal_spec_entropy.
+double entropy_similarity(MergedSpectra& merged) {
+  Values* spectra[2] = {&merged.first, &merged.second};
+  double entropy[2];
+  for (int side = 0; side < 2; ++side) {
+    Values& x = *spectra[side];
+    for (double& v : x) if (ISNAN(v)) v = 0;
+    const double top = *std::max_element(x.begin(), x.end());
+    for (double& v : x) v = v / top * 100;
+    scale_to_sum(x);
+    scale_to_sum(x);
+    for (double v : x) if (ISNAN(v)) return NA_REAL;
+    double raw = entropy_of(x);
+    entropy[side] = raw;
+    if (raw < 3) {
+      const double weight = 0.25 + raw * 0.25;
+      for (double& v : x) v = R_pow(v, weight);
+      scale_to_sum(x);
+      entropy[side] = entropy_of(x);
+    }
+  }
+  Values mixed(merged.first.size());
+  for (size_t i = 0; i < mixed.size(); ++i) mixed[i] = (merged.first[i] + merged.second[i]) / 2;
+  const double similarity = 1 - (entropy_of(mixed) * 2 - entropy[1] - entropy[0]) / std::log(4.0);
+  return similarity < 0 ? 0 : similarity;
+}
+
+double spectral_similarity(const Values& mz1, const Values& int1, const Values& mz2,
+                           const Values& int2, double ppm, double abs_tol) {
+  MergedSpectra merged;
+  if (!merge_positional(mz1, int1, mz2, int2, ppm, abs_tol, merged))
+    merge_grouped(mz1, int1, mz2, int2, ppm, abs_tol, merged);
+  double score = entropy_similarity(merged);
+  if (ISNAN(score)) {
+    merge_grouped(mz1, int1, mz2, int2, ppm, abs_tol, merged);
+    score = entropy_similarity(merged);
+  }
+  return score;
+}
+
+// The fragment spectrum expressed as neutral losses from the precursor.
+void as_losses(Values& mz, Values& intensity, double precursor) {
+  for (double& v : mz) v = precursor - v;
+  std::reverse(mz.begin(), mz.end());
+  std::reverse(intensity.begin(), intensity.end());
+}
+
+}
+
+// Replaces zeros by Inf without duplicating a freshly computed distance matrix.
+// [[Rcpp::export]]
+void netid_zero_to_inf(NumericMatrix distances) {
+  for (double& value : distances)
+    if (value == 0) value = R_PosInf;
+}
+
+// Forward (fragment) and reverse (neutral loss) MS2 similarity of two spectra.
+// [[Rcpp::export]]
+NumericVector netid_ms2_pair(NumericVector mz1, NumericVector inten1,
+                             NumericVector mz2, NumericVector inten2,
+                             double precursor1, double precursor2,
+                             double ppm, double abs_tol) {
+  if (mz1.size() != inten1.size() || mz2.size() != inten2.size())
+    stop("MS2 m/z and intensity lengths differ.");
+  Values a_mz(mz1.begin(), mz1.end()), a_int(inten1.begin(), inten1.end());
+  Values b_mz(mz2.begin(), mz2.end()), b_int(inten2.begin(), inten2.end());
+  const double forward = spectral_similarity(a_mz, a_int, b_mz, b_int, ppm, abs_tol);
+  as_losses(a_mz, a_int, precursor1);
+  as_losses(b_mz, b_int, precursor2);
+  const double reverse = spectral_similarity(a_mz, a_int, b_mz, b_int, ppm, abs_tol);
+  return NumericVector::create(forward, reverse);
+}
+
+namespace {
+
+struct Chromatogram {
+  Values rt, intensity;
+  double first_rt, last_rt;
+};
+
+// Intensities of one chromatogram on the shared retention-time grid (Get_Ints).
+void align_to_grid(const Values& grid, const Chromatogram& chrom, Values& out) {
+  const size_t length = grid.size();
+  size_t begin = 0;
+  while (begin < length && grid[begin] < chrom.first_rt) ++begin;
+  size_t end = begin;
+  while (end < length && grid[end] <= chrom.last_rt) ++end;
+  if (begin == end) {
+    out.assign(length, 0);
+    return;
+  }
+  const Values& rt = chrom.rt;
+  const size_t count = end - begin;
+  const double start = grid[begin];
+  auto exact = std::find(rt.begin(), rt.end(), start);
+  out.clear();
+  if (exact != rt.end()) {
+    const size_t offset = exact - rt.begin();
+    for (size_t k = 0; k < count; ++k) out.push_back(at_or_na(chrom.intensity, offset + k));
+    out.resize(std::max(length, out.size()), 0);
+    return;
+  }
+  auto above = [&](double value) {
+    size_t k = 0;
+    while (k < rt.size() && !(rt[k] > value)) ++k;
+    return k;
+  };
+  const size_t after_start = above(start), after_end = above(grid[end - 1]);
+  if (after_start == 0 || after_start >= rt.size() || after_end >= rt.size() ||
+      after_end < after_start)
+    stop("Chromatogram does not cover the requested retention-time range.");
+  const size_t first = after_start - 1;
+  const double rate = (start - rt[first]) / (rt[first + 1] - rt[first]);
+  out.assign(begin, 0);
+  for (size_t k = first; k < after_end; ++k) {
+    const double here = at_or_na(chrom.intensity, k), next = at_or_na(chrom.intensity, k + 1);
+    // two statements: no fused multiply-add, as in R's vector arithmetic
+    const double rise = (next - here) * rate;
+    out.push_back(here + rise);
+  }
+  out.resize(out.size() + (length - end), 0);
+}
+
+// BLAS ddot, the kernel behind R's %*% for two vectors
+double dot(const Values& a, const Values& b) {
+  const int n = a.size(), one = 1;
+  return F77_CALL(ddot)(&n, a.data(), &one, b.data(), &one);
+}
+
+}
+
+// Median cosine similarity between the chromatograms of the two nodes of each edge.
+// [[Rcpp::export]]
+NumericVector netid_chromatogram_similarity(List node_rt_lists, List node_intensity_lists,
+                                            IntegerVector node1, IntegerVector node2,
+                                            NumericVector rt1, NumericVector rt2,
+                                            double delta, int grid_length) {
+  std::vector<std::vector<Chromatogram> > nodes(node_rt_lists.size());
+  std::vector<bool> loaded(node_rt_lists.size(), false);
+  auto load = [&](int id) -> const std::vector<Chromatogram>& {
+    const int index = id - 1;
+    if (index < 0 || index >= node_rt_lists.size()) stop("Edge refers to an unknown node.");
+    if (!loaded[index]) {
+      List rts = node_rt_lists[index], intensities = node_intensity_lists[index];
+      if (rts.size() != intensities.size() || rts.size() == 0)
+        stop("Missing chromatograms for node %d.", id);
+      for (int i = 0; i < rts.size(); ++i) {
+        NumericVector rt = rts[i], intensity = intensities[i];
+        Chromatogram chrom;
+        chrom.intensity.assign(intensity.begin(), intensity.end());
+        chrom.first_rt = R_PosInf;
+        chrom.last_rt = R_NegInf;
+        for (double value : rt) {
+          value = Rf_fround(value, 5);
+          chrom.rt.push_back(value);
+          chrom.first_rt = std::min(chrom.first_rt, value);
+          chrom.last_rt = std::max(chrom.last_rt, value);
+        }
+        nodes[index].push_back(std::move(chrom));
+      }
+      loaded[index] = true;
+    }
+    return nodes[index];
+  };
+
+  NumericVector result(node1.size());
+  Values grid(grid_length), similarities;
+  std::vector<Values> aligned1, aligned2;
+  for (int edge = 0; edge < node1.size(); ++edge) {
+    if (edge % 1000 == 0) Rcpp::checkUserInterrupt();
+    const std::vector<Chromatogram>& chroms1 = load(node1[edge]);
+    const std::vector<Chromatogram>& chroms2 = load(node2[edge]);
+    const double mean = (rt1[edge] + rt2[edge]) * 60 / 2;
+    const double from = mean - delta, to = mean + delta;
+    const double step = (to - from) / (grid_length - 1);
+    for (int k = 0; k < grid_length; ++k) {
+      const double offset = k * step;
+      const double value = k == 0 ? from : (k == grid_length - 1 ? to : from + offset);
+      grid[k] = Rf_fround(value, 5);
+    }
+    aligned1.resize(chroms1.size());
+    aligned2.resize(chroms2.size());
+    for (size_t i = 0; i < chroms1.size(); ++i) align_to_grid(grid, chroms1[i], aligned1[i]);
+    for (size_t j = 0; j < chroms2.size(); ++j) align_to_grid(grid, chroms2[j], aligned2[j]);
+    similarities.clear();
+    for (const Values& a : aligned1) {
+      for (const Values& b : aligned2) {
+        if (a.size() != b.size()) stop("Aligned chromatograms have different lengths.");
+        const double cosine = dot(a, b) / (std::sqrt(dot(a, a)) * std::sqrt(dot(b, b)));
+        if (!ISNAN(cosine)) similarities.push_back(cosine);
+      }
+    }
+    const size_t n = similarities.size();
+    if (n == 0) {
+      result[edge] = NA_REAL;
+      continue;
+    }
+    std::sort(similarities.begin(), similarities.end());
+    if (n % 2 == 1) {
+      result[edge] = similarities[n / 2];
+    } else {
+      const double low = similarities[n / 2 - 1], high = similarities[n / 2];
+      double middle = (low + high) / 2;
+      middle += ((low - middle) + (high - middle)) / 2;
+      result[edge] = middle;
+    }
+  }
+  return result;
+}
 

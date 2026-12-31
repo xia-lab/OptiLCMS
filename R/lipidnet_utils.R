@@ -1318,7 +1318,8 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
     
     pf <- peak_info
     
-    
+    # Filled as plain lists: writing into S4 slots per peak copies the whole list each time
+    intensity_list <- rtime_list <- Rt_list <- Mz_list <- list()
     sample_names <- names(mzXML_file_path)
     for(sample_ID_i in 1:length(sample_names)) {
       sample_ID = sample_names[sample_ID_i]
@@ -1368,21 +1369,25 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
         }
         
         if( beginner) {
-          info@intensity_list[[i]] <- ints # if the 1st sample, creat a list for this groupId
-          info@rtime_list[[i]] <- rts
-          info@Rt[[i]] <- Rt
-          info@Mz[[i]] <- Mz
+          intensity_list[[i]] <- ints # if the 1st sample, creat a list for this groupId
+          rtime_list[[i]] <- rts
+          Rt_list[[i]] <- Rt
+          Mz_list[[i]] <- Mz
         } else {
-          info@intensity_list[[i]] <- c(info@intensity_list[[i]], ints)
-          info@rtime_list[[i]] <- c(info@rtime_list[[i]], rts)
-          info@Rt[[i]] <- c(info@Rt[[i]], Rt)
-          info@Mz[[i]] <- c(info@Mz[[i]], Mz)
+          intensity_list[[i]] <- c(intensity_list[[i]], ints)
+          rtime_list[[i]] <- c(rtime_list[[i]], rts)
+          Rt_list[[i]] <- c(Rt_list[[i]], Rt)
+          Mz_list[[i]] <- c(Mz_list[[i]], Mz)
         }
       }
       
       t2 <- Sys.time()
       print(paste(sample_ID, difftime(t2, t1, units = "mins"), "mins"))
     }
+    info@intensity_list <- intensity_list
+    info@rtime_list <- rtime_list
+    info@Rt <- Rt_list
+    info@Mz <- Mz_list
     # na_ind <- which(is.na(sapply(info@Mz, mean)))
     chrom_na = sapply(info@Mz,function(x){
       if(all(is.na(x))){
@@ -3354,188 +3359,6 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
       dplyr::select(struct_set_id, score_known_rt)
   }
   
-  ### mergeMzIntensity ####
-  mergeMzIntensity = function(spec1_df, spec2_df, ppmTol = 10E-6, absTol = 1e-3){
-    
-    
-    # absTol = 1e-3
-    # ppmTol = 10E-6
-    # true_merge = merge(as.data.frame(spec1_df),spec2_df, by="mz", all=TRUE)
-    # Assuming mz came in sorted
-    mz1 = spec1_df[,1]
-    mz2 = spec2_df[,1]
-    mzs = c(mz1, mz2)
-    mzs = sort(mzs)
-    inten1 = spec1_df[,2]
-    inten2 = spec2_df[,2]
-    keeps = c(1)
-    count = 1
-    MS_group = rep(1,(length(mzs)))
-    for(i in 2:length(mzs)){
-      # Determine when to treat two mz as same, and when they are different
-      # Currently, when two masses are at least ppmTol different, and absTol different, they are considered different.
-      if(mzs[i]-mzs[i-1]>mzs[i-1]*ppmTol & mzs[i]-mzs[i-1]>absTol){
-        
-        count = count+1
-        keeps=c(keeps,i)
-      }
-      MS_group[i]=count
-    }
-    
-    mz_result = mzs[keeps]
-    count_mzs = 2
-    count_keep = 1
-    i = j = 1
-    intens_mat = matrix(0, ncol=3, nrow = length(mz_result))
-    while(count_mzs <= length(mzs)){
-      if(MS_group[count_mzs] == MS_group[count_mzs-1]){
-        intens_mat[count_keep,2] = inten1[i]
-        intens_mat[count_keep,3] = inten2[j]
-        i = i+1
-        j = j+1
-        count_mzs = count_mzs+2
-      } else if(is.na(mz1[i])){
-        intens_mat[count_keep,3] = inten2[j]
-        count_mzs = count_mzs+1
-        j=j+1
-      } else if(mz1[i] == mzs[count_mzs-1]){
-        intens_mat[count_keep,2] = inten1[i]
-        i=i+1
-        count_mzs = count_mzs+1
-      } else {
-        intens_mat[count_keep,3] = inten2[j]
-        j=j+1
-        count_mzs = count_mzs+1
-      }
-      count_keep = count_keep+1
-    }
-    # Handle boundary
-    if(!is.na(mz1[i])){intens_mat[count_keep,2] = inten1[i]}
-    if(!is.na(mz2[j])){intens_mat[count_keep,3] = inten2[j]}
-    
-    intens_mat[,1] = mz_result
-    return(intens_mat)
-  }
-  mergeMzIntensity_backup = function(spec1_df, spec2_df, ppmTol = 10E-6, absTol = 1e-3){
-    # if(identical(spec1_df, spec2_df))
-    
-    colnames(spec1_df)[2] = "inten1"
-    colnames(spec2_df)[2] = "inten2"
-    spec_df = merge(spec1_df, spec2_df, all=TRUE, by = "mz")
-    
-    MS_group = rep(1,(nrow(spec_df)))
-    mzs = spec_df$mz
-    if(any(is.na(mzs))){
-      return(NULL)
-    }
-    
-    keeps = c(1)
-    count = 1
-    for(i in 2:length(mzs)){
-      if(mzs[i]-mzs[i-1]>mzs[i-1]*ppmTol & mzs[i]-mzs[i-1]>absTol){
-        count = count+1
-        keeps=c(keeps,i)
-      }
-      MS_group[i]=count
-    }
-    spec_df[is.na(spec_df)]=0
-    
-    k_max=k_min=1
-    while (k_max <= length(MS_group)){
-      k_min = k_max
-      while (MS_group[k_min] == MS_group[k_max]){
-        k_max = k_max+1
-        if(k_max > length(MS_group)){break}
-      }
-      # spec_df$mz[k_min]=max(spec_df$mz[k_min:(k_max-1)], na.rm = TRUE)
-      spec_df$inten1[k_min]=max(spec_df$inten1[k_min:(k_max-1)], na.rm = TRUE)
-      spec_df$inten2[k_min]=max(spec_df$inten2[k_min:(k_max-1)], na.rm = TRUE)
-    }
-    spec_df = spec_df[keeps,]
-    return(spec_df)
-  }
-  ### Score_merge_MS2 ####
-  Score_merge_MS2 = function(spec_merge_df, mz_parent = 0){
-    
-    # A more realistic evaluation of two MS2 spectra simialrity is needed.
-    # idea1 discount the weight of parent peak matched
-    # idea2 add weights to the number of shared fragment
-    # idea3 make sqrt of the intensity - 
-    # which adds more weight to low-signal shared peaks
-    
-    # Implementing idea 3
-    # a = a/max(a)
-    # b = b/max(b)
-    # a = sqrt(a)
-    # b = sqrt(b)
-    # Needs to use experimental data to validate the score cutoff for match and similarity
-    # Implementing idea 1
-    if(is.null(spec_merge_df)){
-      return(0)
-    }
-    
-    a = spec_merge_df[,2]
-    b = spec_merge_df[,3]
-    
-    # 5e-4 and divide by 5 is arbitrary, needs experimental data to validate.
-    # If shared parent, then discount the parent intensity during scoring
-    mz_parent_position = which(abs(spec_merge_df[,1] - mz_parent) < 5e-4)
-    if(length(mz_parent_position) != 0){
-      a[mz_parent_position] = a[mz_parent_position]/5
-      b[mz_parent_position] = b[mz_parent_position]/5
-    }
-    
-    spec_score = a%*%b / (sqrt(a%*%a) * sqrt(b%*%b))
-    
-    return(as.numeric(spec_score))
-  }
-  
-  #### cal_spec_entropy ####
-  cal_spec_entropy = function(inten, weight = 0.25){
-    # smaller weight means mz match is more important
-    # default weight comes from paper 
-    inten = inten/sum(inten)
-    S_raw = -sum(ifelse(inten > 0, inten * log(inten), 0))
-    
-    if(S_raw < 3 & weight <= 0.25){
-      w = weight + S_raw*weight
-      inten = inten^w
-      inten = inten/sum(inten)
-      S = -sum(ifelse(inten > 0, inten * log(inten), 0))
-    } else {
-      S = S_raw
-    }
-    return(list(S = S, inten = inten))
-  }
-  
-  ### Score_merge_MS2_entropy ####
-  Score_merge_MS2_entropy = function(spec_merge_df, weight = 0.25){
-    # mz1 = mz; inten1=inten
-    # mz2 = mz_sim; inten2 = inten_sim
-    # weight = 1
-    spec_merge_df[is.na(spec_merge_df)] = 0
-    inten1 = spec_merge_df[,2]
-    inten2 = spec_merge_df[,3]
-    inten1 = inten1/max(inten1) * 100
-    inten2 = inten2/max(inten2) * 100
-    inten1 = inten1/sum(inten1)
-    inten2 = inten2/sum(inten2)
-    
-    S1 = cal_spec_entropy(inten1, weight)
-    S2 = cal_spec_entropy(inten2, weight)
-    
-    inten_m = S1$inten + S2$inten
-    inten_m = inten_m/2
-    Sm = -sum(ifelse(inten_m > 0, inten_m * log(inten_m), 0))
-    
-    spec_similarity = 1-(Sm*2-S2$S-S1$S)/log(4)
-    spec_similarity = ifelse(spec_similarity<0,0,spec_similarity)
-    return(spec_similarity)
-    
-  }
-  
-  
-  
   ## Score_structureset_MS2 ####
   Score_structureset_MS2 = function(dataset, StructureSet_df, NodeSet, Related_files, LibrarySet,
                                     # only spectra matching/similarity score > cutoff, then nodes get bonus
@@ -3580,130 +3403,35 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
 
     fwd_dp = rev_dp = rep(0, nrow(StructureSet_df_MS2))
     
+    H_mass = 1.007825032
+    e_mass = 0.000548579
+    ppm_tol = Related_files$global_parameter$instrument_parameter$ms1_ms2_match_ppm
+    library_by_id = split(seq_along(MS2_library), as.character(MS2_library_external_id))
+
     for (i in seq_len(nrow(StructureSet_df_MS2))) {
-      
-      H_mass = 1.007825032
-      e_mass = 0.000548579
-      
-      node_id = StructureSet_df_MS2$node_id[i]
-      if(!is.null(NodeSet[[node_id]]$MS2$pos_MS2) & is.null(NodeSet[[node_id]]$MS2$neg_MS2)){
-        pos_MS2_msr = NodeSet[[node_id]]$MS2$pos_MS2$spec %>% mutate(mz = (mz- (H_mass-e_mass)*1))
-        neg_MS2_msr = NULL
-        if(nrow(pos_MS2_msr)==1){
-          next
-        }
-        MS2_msr = list(pos_MS2_msr = pos_MS2_msr, neg_MS2_msr = neg_MS2_msr)
-      }else if(is.null(NodeSet[[node_id]]$MS2$pos_MS2) & !is.null(NodeSet[[node_id]]$MS2$neg_MS2)){
-        neg_MS2_msr = NodeSet[[node_id]]$MS2$neg_MS2$spec %>% mutate(mz = (mz- (H_mass-e_mass)*(-1)))
-        pos_MS2_msr = NULL
-        if(nrow(neg_MS2_msr)==1){
-          next
-        }
-        MS2_msr = list(pos_MS2_msr = pos_MS2_msr, neg_MS2_msr = neg_MS2_msr)
-      }else if(!is.null(NodeSet[[node_id]]$MS2$pos_MS2) & !is.null(NodeSet[[node_id]]$MS2$neg_MS2)){
-        pos_MS2_msr = NodeSet[[node_id]]$MS2$pos_MS2$spec %>% mutate(mz = (mz- (H_mass-e_mass)*1))
-        neg_MS2_msr = NodeSet[[node_id]]$MS2$neg_MS2$spec %>% mutate(mz = (mz- (H_mass-e_mass)*(-1)))
-        if(nrow(pos_MS2_msr)==1 | nrow(neg_MS2_msr)==1){
-          next
-        }
-        MS2_msr = list(pos_MS2_msr = pos_MS2_msr, neg_MS2_msr = neg_MS2_msr)
-      }
-      
-      mz1 = StructureSet_df_MS2$mass.x[i] 
-      
-      
-      
-      HMDB_id = StructureSet_df_MS2$note[i]
-      mz2 = StructureSet_df_MS2$mass.y[i] 
-      lib_MS2_id = which(MS2_library_external_id == HMDB_id)
-      MS2_lib= MS2_library[lib_MS2_id]
-      MS2_lib = lapply(MS2_lib, function(x){
-        if(x[["polarity"]] == "positive"){
-          x[["spectrum"]][,1] = x[["spectrum"]][,1] - (H_mass-e_mass)*(1)
-        }else{
-          x[["spectrum"]][,1] = x[["spectrum"]][,1] - (H_mass-e_mass)*(-1)
-        }
-        return(x)
-      })
-      
-      
-      # skip if all MS2_lib spectra are one-row
-      if(all(sapply(MS2_lib, function(x){nrow(x$spectrum)}) == 1)){
+
+      msr = NodeSet[[StructureSet_df_MS2$node_id[i]]]$MS2
+      spec_pos = msr$pos_MS2$spec
+      spec_neg = msr$neg_MS2$spec
+      if((!is.null(spec_pos) && nrow(spec_pos) == 1) || (!is.null(spec_neg) && nrow(spec_neg) == 1)){
         next
       }
       
-      if(abs(mz1 - mz2) < max(1e-3, mz2*(Related_files$global_parameter$instrument_parameter$ms1_ms2_match_ppm))){
-        temp_mz_parent = (mz1 + mz2)/2
-      } else {
-        temp_mz_parent = -Inf
+      mz1 = StructureSet_df_MS2$mass.x[i]
+      mz2 = StructureSet_df_MS2$mass.y[i]
+
+      for(entry in MS2_library[library_by_id[[as.character(StructureSet_df_MS2$note[i])]]]){
+        positive = entry$polarity == "positive"
+        query = if(positive) spec_pos else spec_neg
+        reference = entry$spectrum
+        if(is.null(query) || nrow(query) <= 1 || nrow(reference) <= 1){next}
+        offset = (H_mass-e_mass) * (if(positive) 1 else -1)
+        score = netid_ms2_pair(query$mz - offset, query[[2]],
+                               reference[[1]] - offset, reference[[2]],
+                               mz1, mz2, ppm_tol, 1e-3)
+        fwd_dp[i] = max(fwd_dp[i], score[1], na.rm = TRUE)
+        rev_dp[i] = max(rev_dp[i], score[2], na.rm = TRUE)
       }
-      # Fwd dot product
-      spec_score = 0
-      for(j in 1:length(MS2_lib)){
-        if(MS2_lib[[j]]$polarity == "positive"){
-          spec1_df = as.data.frame(MS2_msr$pos_MS2_msr)
-          if(nrow(spec1_df)<=1){next}
-        }else{
-          spec1_df = as.data.frame(MS2_msr$neg_MS2_msr)
-          if(nrow(spec1_df)<=1){next}
-        }
-        spec2_df = MS2_lib[[j]][["spectrum"]][,c(1,2)]
-        if(nrow(spec2_df)<=1){
-          next
-        }
-        
-        spec_merge_df = try(mergeMzIntensity(spec1_df, spec2_df, ppmTol = Related_files$global_parameter$instrument_parameter$ms1_ms2_match_ppm, absTol = 1e-3), silent = TRUE)
-        if(inherits(spec_merge_df, "try-error")){
-          spec_merge_df = mergeMzIntensity_backup(spec1_df, spec2_df, ppmTol = Related_files$global_parameter$instrument_parameter$ms1_ms2_match_ppm, absTol = 1e-3)
-        }
-        # spec_score[j] = Score_merge_MS2(spec_merge_df, mz_parent = temp_mz_parent)
-        spec_score[j] = Score_merge_MS2_entropy(spec_merge_df, weight = 0.25)
-        ## warning or even error occur here if one spectrum have same mz or close mz
-        if(is.na(spec_score[j])){
-          spec_merge_df = mergeMzIntensity_backup(spec1_df, spec2_df, ppmTol = Related_files$global_parameter$instrument_parameter$ms1_ms2_match_ppm, absTol = 1e-3)
-          # spec_score[j] = Score_merge_MS2(spec_merge_df, mz_parent = temp_mz_parent)
-          spec_score[j] = Score_merge_MS2_entropy(spec_merge_df, weight = 0.25)
-        }
-      }
-      # print(spec_score)
-      fwd_dp[i] = max(spec_score, na.rm = TRUE)
-      
-      # Rev dot product
-      spec_score = 0
-      for(j in 1:length(MS2_lib)){
-        if(MS2_lib[[j]]$polarity == "positive"){
-          spec1_df = as.data.frame(MS2_msr$pos_MS2_msr)
-          if(nrow(spec1_df)<=1){next}
-        }else{
-          spec1_df = as.data.frame(MS2_msr$neg_MS2_msr)
-          if(nrow(spec1_df)<=1){next}
-        }
-        spec2_df = MS2_lib[[j]][["spectrum"]][,c(1,2)]
-        if(nrow(spec2_df)<=1){
-          next
-        }
-        
-        spec1_df[,1] = mz1 - spec1_df[,1]
-        spec2_df[,1] = mz2 - spec2_df[,1]
-        
-        spec1_df = spec1_df[nrow(spec1_df):1,]
-        spec2_df = spec2_df[nrow(spec2_df):1,]
-        
-        spec_merge_df = try(mergeMzIntensity(spec1_df, spec2_df, ppmTol = Related_files$global_parameter$instrument_parameter$ms1_ms2_match_ppm, absTol = 1e-3), silent = TRUE)
-        if(inherits(spec_merge_df, "try-error")){
-          spec_merge_df = mergeMzIntensity_backup(spec1_df, spec2_df, ppmTol = Related_files$global_parameter$instrument_parameter$ms1_ms2_match_ppm, absTol = 1e-3)
-        }
-        # spec_score[j] = Score_merge_MS2(spec_merge_df, mz_parent = 0)
-        spec_score[j] = Score_merge_MS2_entropy(spec_merge_df, weight = 0.25)
-        
-        ## warning or even error occur here if one spectrum have same mz or close mz
-        if(is.na(spec_score[j])){
-          spec_merge_df = mergeMzIntensity_backup(spec1_df, spec2_df, ppmTol = Related_files$global_parameter$instrument_parameter$ms1_ms2_match_ppm, absTol = 1e-3)
-          # spec_score[j] = Score_merge_MS2(spec_merge_df, mz_parent = 0)
-          spec_score[j] = Score_merge_MS2_entropy(spec_merge_df, weight = 0.25)
-        }
-      }
-      rev_dp[i] = max(spec_score, na.rm = TRUE)
     }
     
     # How to combine fwd score and rev score into a MS2 score?
@@ -3999,19 +3727,15 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
           stop("Unknown category in Edge list")
         )
         
-        ## Matching formula_transform and formula2
-        formula_match_matrix = matrix(TRUE, length(formula_transform), length(formula2))
-        for(j in 1:length(formula_transform)){
-          formula_match_matrix[j,] = formula_transform[j] == formula2
-        }
-        
-        formula_match_matrix_index = which(formula_match_matrix == TRUE, arr.ind = TRUE) 
-        if(dim(formula_match_matrix_index)[1] == 0){next}
+        ## Matching formula_transform and formula2 (column-major pair order)
+        n1 = length(formula_transform)
+        matched = which(rep(formula_transform, length(formula2)) == rep(formula2, each = n1)) - 1L
+        if(length(matched) == 0){next}
         
         ## Recording
-        match_matrix_index_ls[[length(match_matrix_index_ls)+1]] = list(edge_id = rep(edge_id, dim(formula_match_matrix_index)[1]),
-                                                                        ilp_nodes1 = ilp_nodes1[formula_match_matrix_index[, 1]],
-                                                                        ilp_nodes2 = ilp_nodes2[formula_match_matrix_index[, 2]])
+        match_matrix_index_ls[[length(match_matrix_index_ls)+1]] = list(edge_id = rep(edge_id, length(matched)),
+                                                                        ilp_nodes1 = ilp_nodes1[matched %% n1 + 1L],
+                                                                        ilp_nodes2 = ilp_nodes2[matched %/% n1 + 1L])
       }
     }
     
@@ -4178,63 +3902,6 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
     return(a%*%b / (sqrt(a%*%a) * sqrt(b%*%b)))
   }
   
-  ### Chro_Similarity calculate similarity of eligible peaks####
-  Chro_Similarity = function(x, NodeSet, delt, rt_len){
-    node1 = x[["node1"]]
-    node2 = x[["node2"]]
-    rt1 = x[["rt_node1"]]
-    rt2 = x[["rt_node2"]]
-    
-    if(! is.null(NodeSet[[as.numeric(node1)]]$pos_info)){
-      chro1_pos_rt = t(as.data.frame(NodeSet[[as.numeric(node1)]]$pos_info$pos_ms$rtime_list))
-      chro1_pos_ints = t(as.data.frame(NodeSet[[as.numeric(node1)]]$pos_info$pos_ms$intensity_list))
-    }else{
-      chro1_pos_rt = NULL
-      chro1_pos_ints = NULL
-    }
-    if(! is.null(NodeSet[[as.numeric(node1)]]$neg_info)){
-      chro1_neg_rt = t(as.data.frame(NodeSet[[as.numeric(node1)]]$neg_info$neg_ms$rtime_list))
-      chro1_neg_ints = t(as.data.frame(NodeSet[[as.numeric(node1)]]$neg_info$neg_ms$intensity_list))
-    }else{
-      chro1_neg_rt = NULL
-      chro1_neg_ints = NULL
-    }
-    if(! is.null(NodeSet[[as.numeric(node2)]]$pos_info)){
-      chro2_pos_rt = t(as.data.frame(NodeSet[[as.numeric(node2)]]$pos_info$pos_ms$rtime_list))
-      chro2_pos_ints = t(as.data.frame(NodeSet[[as.numeric(node2)]]$pos_info$pos_ms$intensity_list))
-    }else{
-      chro2_pos_rt = NULL
-      chro2_pos_ints = NULL
-    }
-    if(! is.null(NodeSet[[as.numeric(node2)]]$neg_info)){
-      chro2_neg_rt = t(as.data.frame(NodeSet[[as.numeric(node2)]]$neg_info$neg_ms$rtime_list))
-      chro2_neg_ints = t(as.data.frame(NodeSet[[as.numeric(node2)]]$neg_info$neg_ms$intensity_list))
-    }else{
-      chro2_neg_rt = NULL
-      chro2_neg_ints = NULL
-    }
-    chro1_rt = rbind(chro1_pos_rt, chro1_neg_rt)
-    chro1_ints = rbind(chro1_pos_ints, chro1_neg_ints)
-    chro2_rt = rbind(chro2_pos_rt, chro2_neg_rt)
-    chro2_ints = rbind(chro2_pos_ints, chro2_neg_ints)
-    
-    res = vector()
-    for(i in 1:nrow(chro1_rt)){
-      for(j in 1:nrow(chro2_rt)){
-        
-        rt_mean = (rt1 + rt2)*60/2
-        rt_range = seq(rt_mean - delt, rt_mean + delt, length = rt_len)
-        
-        ints1 = Get_Ints(rt_range, rt_len, chro1_rt[i,], chro1_ints[i,])
-        ints2 = Get_Ints(rt_range, rt_len, chro2_rt[j,], chro2_ints[j,])
-        cos = Cos_Calculate(ints1, ints2)
-        res = c(res, cos)
-      }
-    }
-    cos_median = median(res, na.rm = TRUE)
-    return(cos_median)
-  }
-  
   ## Score_Chromatogram_Similarity ####
   Score_Chromatogram_Similarity = function(ilp_edges, EdgeSet_all, NodeSet,
                                            chro_cutoff_artifact = 0.8,
@@ -4246,11 +3913,11 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
       filter(category != "Biotransform") %>%
       # filter(abs(rt_node1-rt_node2)<=0.2) %>%
       dplyr::select(edge_id, node1, node2, rt_node1, rt_node2) 
-    score_chro = apply(node, 1, Chro_Similarity, NodeSet, 15, 151)
-    # no_cores = detectCores()-2
-    # cl = makeCluster(no_cores)
-    # score_chro = parApply(cl, node, 1, Chro_Similarity, NodeSet, 15, 151)
-    # stopCluster(cl)
+    # Positive then negative mode chromatograms of each node
+    rt_lists = lapply(NodeSet, function(x){c(x$pos_info$pos_ms$rtime_list, x$neg_info$neg_ms$rtime_list)})
+    intensity_lists = lapply(NodeSet, function(x){c(x$pos_info$pos_ms$intensity_list, x$neg_info$neg_ms$intensity_list)})
+    score_chro = netid_chromatogram_similarity(rt_lists, intensity_lists, node$node1, node$node2,
+                                               node$rt_node1, node$rt_node2, 15, 151)
     node = node %>%
       mutate(score_chromatogram = score_chro) %>%
       dplyr::select(edge_id, score_chromatogram)
@@ -4286,12 +3953,18 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
       a = isotopic_abundance(formula, isotope, elem_table)
       if(length(a) == 1) as.numeric(a) else NA_real_
     }
+    # edges repeat the same (formula, isotope) pairs: compute each pair once
+    pair_abundance = function(formula, isotope){
+      key = paste(formula, isotope, sep = "\r")
+      first = !duplicated(key)
+      as.numeric(mapply(edge_abundance, formula[first], isotope[first], USE.NAMES = FALSE))[match(key, key[first])]
+    }
     ilp_edges_isotope = ilp_edges %>%
       filter(category == "Natural_abundance") %>%
       mutate(inten1 = node_inten[node1],
              inten2 = node_inten[node2]) %>%
       mutate(inten_ratio_measured = inten2 - inten1,
-             inten_ratio_calculated = log10(as.numeric(mapply(edge_abundance, formula1, linktype, USE.NAMES = FALSE))),
+             inten_ratio_calculated = log10(pair_abundance(formula1, linktype)),
              measured_calculated_ratio = 10^(inten_ratio_measured-inten_ratio_calculated)) %>%
       mutate(p_obs = dnorm(measured_calculated_ratio, 1, score_sigma_isotope+10^(inten_cutoff_isotope-pmin(inten1, inten2))),
              p_theory = dnorm(1, 1, score_sigma_isotope+10^(inten_cutoff_isotope-pmin(inten1, inten2)))) %>%
@@ -4321,41 +3994,10 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
     
   }
   ### MS2_similarity edge ms2 score function####
-  MS2_similarity = function(spec1_df, spec2_df, ppmTol, absTol, temp_mz_parent, mz1, mz2){
-    colnames(spec1_df)=colnames(spec2_df)=c("mz", "inten")
+  MS2_similarity = function(spec1_df, spec2_df, ppmTol, absTol, mz1, mz2){
     if(nrow(spec1_df)==1 | nrow(spec2_df)==1){return(NULL)}
-    
-    # Fwd dot product
-    spec_merge_df = try(mergeMzIntensity(spec1_df, spec2_df, ppmTol = ppmTol, absTol = absTol), silent = TRUE)
-    if(inherits(spec_merge_df, "try-error")){
-      spec_merge_df = mergeMzIntensity_backup(spec1_df, spec2_df, ppmTol = ppmTol, absTol = absTol)
-    }
-    # fwd_dp = Score_merge_MS2(spec_merge_df, mz_parent = temp_mz_parent)
-    fwd_dp = Score_merge_MS2_entropy(spec_merge_df, weight = 0.25)
-    ## warning or even error occur here if one spectrum have same mz or close mz
-    if(is.na(fwd_dp)){
-      spec_merge_df = mergeMzIntensity_backup(spec1_df, spec2_df, ppmTol = ppmTol, absTol = absTol)
-      # fwd_dp = Score_merge_MS2(spec_merge_df, mz_parent = temp_mz_parent)
-      fwd_dp = Score_merge_MS2_entropy(spec_merge_df, weight = 0.25)
-    }
-    
-    # Rev dot product
-    spec1_df[,1] = mz1 - spec1_df[,1]
-    spec2_df[,1] = mz2 - spec2_df[,1]
-    spec1_df = spec1_df[nrow(spec1_df):1,]
-    spec2_df = spec2_df[nrow(spec2_df):1,]
-    spec_merge_df = try(mergeMzIntensity(spec1_df, spec2_df, ppmTol = ppmTol, absTol = absTol), silent = TRUE)
-    if(inherits(spec_merge_df, "try-error")){
-      spec_merge_df = mergeMzIntensity_backup(spec1_df, spec2_df, ppmTol = ppmTol, absTol = absTol)
-    }
-    # rev_dp = Score_merge_MS2(spec_merge_df, mz_parent = 0)
-    rev_dp = Score_merge_MS2_entropy(spec_merge_df, weight = 0.25)
-    if(is.na(rev_dp)){
-      spec_merge_df = mergeMzIntensity_backup(spec1_df, spec2_df, ppmTol = ppmTol, absTol = absTol)
-      # rev_dp = Score_merge_MS2(spec_merge_df, mz_parent = 0)
-      rev_dp = Score_merge_MS2_entropy(spec_merge_df, weight = 0.25)
-    }
-    return(c(fwd_dp,rev_dp))
+    netid_ms2_pair(spec1_df[[1]], spec1_df[[2]], spec2_df[[1]], spec2_df[[2]],
+                   mz1, mz2, ppmTol, absTol)
   }
   ## Score_MS2_experiment_biotransform ####
   Score_MS2_experiment_biotransform = function(ilp_edges, NodeSet, 
@@ -4381,23 +4023,16 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
     if (!nrow(ilp_edges_MS2_similarity)) return(NULL)
 
     fwd_dp = rev_dp = rep(0, nrow(ilp_edges_MS2_similarity))
+    mz = sapply(NodeSet, get_mz)
     for (i in seq_len(nrow(ilp_edges_MS2_similarity))) {
       
       node1 = ilp_edges_MS2_similarity$node1[i]
       node2 = ilp_edges_MS2_similarity$node2[i]
       
       # Adjust parent ion because mz in NodeSet is neutral mass
-      
-      
-      mz = sapply(NodeSet, get_mz)
       mz1 = mz[node1]
       mz2 = mz[node2]
       if (!is.finite(mz1) || !is.finite(mz2)) next
-      if(abs(mz1 - mz2) < max(absTol, mz2*ppmTol)){
-        temp_mz_parent = (mz1 + mz2)/2
-      } else {
-        temp_mz_parent = -Inf
-      }
       
       # Read node1 and node2 MS2
       H_mass = 1.007825032
@@ -4433,13 +4068,13 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
         next
       }
       if(!full_exist){
-        ms2_score = MS2_similarity(spec1_df, spec2_df, ppmTol, absTol, temp_mz_parent, mz1, mz2)
+        ms2_score = MS2_similarity(spec1_df, spec2_df, ppmTol, absTol, mz1, mz2)
         if(is.null(ms2_score)){next}
         fwd_dp[i] = ms2_score[1]
         rev_dp[i] = ms2_score[2]
       }else{
-        ms2_score_pos = MS2_similarity(spec1_df_pos, spec2_df_pos, ppmTol, absTol, temp_mz_parent, mz1, mz2)
-        ms2_score_neg = MS2_similarity(spec1_df_neg, spec2_df_neg, ppmTol, absTol, temp_mz_parent, mz1, mz2)
+        ms2_score_pos = MS2_similarity(spec1_df_pos, spec2_df_pos, ppmTol, absTol, mz1, mz2)
+        ms2_score_neg = MS2_similarity(spec1_df_neg, spec2_df_neg, ppmTol, absTol, mz1, mz2)
         if(is.null(ms2_score_pos) & is.null(ms2_score_pos)){next}
         if(max(ms2_score_pos) > max(ms2_score_neg)){
           fwd_dp[i] = ms2_score_pos[1]
@@ -5571,8 +5206,36 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
     return(g_nonmet)
   }
   
+  ## nearest_distance_rows ####
+  # path_annotation only needs, for every target, the first source at minimum distance.
+  # Scans all sources in small blocks and returns the distance matrix of just those
+  # sources (plus sources that are targets themselves), in their original order.
+  nearest_distance_rows = function(graph, sources, targets, chunk = 250, ...){
+    distance_block = function(v){
+      distMatrix <- igraph::distances(graph, v = v, to = targets, ...)
+      netid_zero_to_inf(distMatrix) # So that shortest distance prevent finding itself
+      distMatrix
+    }
+
+    best = rep(Inf, length(targets))
+    nearest = integer(length(targets))
+    if(length(targets)){
+      for(start in seq(1, by = chunk, length.out = ceiling(length(sources)/chunk))){
+        rows = start:min(start + chunk - 1, length(sources))
+        distMatrix = distance_block(sources[rows])
+        row = apply(distMatrix, 2, which.min)
+        value = distMatrix[cbind(row, seq_along(row))]
+        closer = value < best
+        best[closer] = value[closer]
+        nearest[closer] = rows[row[closer]]
+      }
+    }
+    keep = sort(unique(c(nearest[nearest > 0], which(sources %in% targets))))
+    if(!length(keep) && length(sources)) keep = 1
+    distance_block(sources[keep])
+  }
   ## initiate_met_dist_mat ####
-  initiate_met_dist_mat = function(g_met, LPSet, core_annotation){
+  initiate_met_dist_mat = function(g_met, LPSet, core_annotation, solution = "ilp_solution"){
     
     met_annotation_unique = core_annotation %>%
       filter(steps == 0) %>%
@@ -5589,14 +5252,11 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
     #                              to=V(g_met),
     #                              mode = "all") 
     require(igraph)
-    distMatrix <- igraph::distances(g_met, 
-                                    v=core_met_names,
-                                    to=V(g_met),
-                                    mode = "all") 
-    
-    distMatrix[distMatrix==0] = Inf # So that shortest distance prevent finding itself
-    
-    return(distMatrix)
+    # Only nodes in the solution get annotated
+    solved = LPSet$ilp_nodes$ilp_node_id[!(LPSet$ilp_nodes[[solution]] %in% 0)]
+    nearest_distance_rows(g_met, core_met_names,
+                          intersect(igraph::V(g_met)$name, as.character(solved)),
+                          mode = "all")
   }
   
   ## initiate_nonmet_dist_mat ####
@@ -5621,43 +5281,32 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
       distinct(ilp_node_id, .keep_all=TRUE) %>%
       pull(ilp_node_id) %>% as.character()
     
-    g_edges = igraph::as_data_frame(g_nonmet, "edges") 
-    
-    # core_names = "61508"
-    # target_names = "28"
     require(igraph)
-    distMatrix <- igraph::distances(g_nonmet, 
-                                    v=core_names,
-                                    to=target_names, 
-                                    weights = g_edges$edge_weight,
-                                    mode = c("out"))
-    distMatrix[distMatrix==0] = Inf 
-    
-    # An idea of compression 
-    # Calculate sparse matrix on the run (Compression sparse column/row format)
-    # Make sure each column can be extracted conviniently 
-    
-    return(distMatrix)
+    nearest_distance_rows(g_nonmet, core_names, target_names,
+                          weights = igraph::E(g_nonmet)$edge_weight,
+                          mode = "out")
   }
   ## all_network ####
+  # Edge table of a graph as if it were undirected: lower vertex index first.
+  undirected_edges = function(g){
+    edges = igraph::as_data_frame(g, "edges")
+    names = igraph::V(g)$name
+    swap = match(edges$from, names) > match(edges$to, names)
+    from = edges$from
+    edges$from[swap] = edges$to[swap]
+    edges$to[swap] = from[swap]
+    edges
+  }
   all_network = function(g_met, g_nonmet){
     
     g_met2_node = igraph::as_data_frame(g_met, "vertices") 
     
-    g_met2_edges = igraph::as_data_frame(g_met, "edges") 
-    
-    g_met2 = graph_from_data_frame(g_met2_edges,
-                                   vertices = g_met2_node,
-                                   directed = FALSE)
+    g_met2_edges = undirected_edges(g_met)
     
     if(!is.null(g_nonmet)){
       g_nonmet2_node = igraph::as_data_frame(g_nonmet, "vertices") 
       
-      g_nonmet2_edges = igraph::as_data_frame(g_nonmet, "edges") 
-      
-      g_nonmet2 = graph_from_data_frame(g_nonmet2_edges,
-                                        vertices = g_nonmet2_node,
-                                        directed = FALSE)
+      g_nonmet2_edges = undirected_edges(g_nonmet)
     } else {
       g_nonmet2_node = NULL
       g_nonmet2_edges = NULL
@@ -5740,7 +5389,7 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
     
     g_met = initiate_g_met(LPSet)
     met_dist_mat = tryCatch(
-      initiate_met_dist_mat(g_met, LPSet, core_annotation), 
+      initiate_met_dist_mat(g_met, LPSet, core_annotation, solution = solution),
       error = function(e) { e })
     if (inherits(met_dist_mat, "simpleError")) {
       print("Insufficient memory for too many peaks. Only validated metabolites are annotated.")
@@ -5823,7 +5472,7 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
                                                 canu_met = core_annotation_unique_met,
                                                 ilp_edges_anno_met = ilp_edges_annotate_met,
                                                 dis_mat_met = met_dist_mat,
-                                                g_annotation = g_met)
+                                                vertex_met = as.integer(igraph::V(g_met)$name))
     } else {
       g_nonmet = NetworkSet$g_nonmet
       nonmet_dist_mat = NetworkSet$nonmet_dist_mat
@@ -5843,11 +5492,11 @@ VisualizeLipidsNetWork <- function(network_file = "NetID_network.qs2",
                                        canu_met = core_annotation_unique_met,
                                        ilp_edges_anno_met = ilp_edges_annotate_met,
                                        dis_mat_met = met_dist_mat,
-                                       g_annotation = g_met,
+                                       vertex_met = as.integer(igraph::V(g_met)$name),
                                        canu_nonmet = core_annotation_unique_nonmet,
                                        ilp_edges_anno_nonmet = ilp_edges_annotate_nonmet,
                                        dis_mat_nonmet = nonmet_dist_mat,
-                                       g_anno_non = g_nonmet)
+                                       vertex_nonmet = as.integer(igraph::V(g_nonmet)$name))
     }
     
     LPSet$ilp_nodes = ilp_nodes %>%
